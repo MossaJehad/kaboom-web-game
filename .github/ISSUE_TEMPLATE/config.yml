@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security Policy & Private Reporting
+    url: https://github.com/MossaJehad/kaboom-web-game/blob/main/SECURITY.md
+    about: Do not report security flaws, auth/CSRF bypasses, or anti-cheat exploits in public issues. Read SECURITY.md first.
+  - name: Accessibility Statement
+    url: https://github.com/MossaJehad/kaboom-web-game/blob/main/ACCESSIBILITY.md
+    about: Review built-in accessibility controls (High Contrast, Reduced Motion, Audio Mixer, Key Rebinding) and known limitations.
+  - name: Architecture & Anti-Cheat Docs
+    url: https://github.com/MossaJehad/kaboom-web-game/blob/main/docs/ARCHITECTURE.md
+    about: Read the monorepo architecture, replay verification, and setup documentation.
