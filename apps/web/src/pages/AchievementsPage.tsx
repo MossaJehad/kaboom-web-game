@@ -164,11 +164,15 @@ export function AchievementsPage() {
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-center gap-2.5">
                         <span
-                          className={`w-10 h-10 flex items-center justify-center font-arcade-title text-[10px] border-2 border-[#0a0d1a] shrink-0 ${
-                            a.unlocked ? "bg-[#f5b935] text-[#121629]" : "bg-[#141930] text-[#b8c2dc]"
+                          className={`w-11 h-11 flex items-center justify-center border-2 border-[#120e1d] shrink-0 ${
+                            a.unlocked ? "bg-[#382b5c]" : "bg-[#181329] opacity-60 grayscale"
                           }`}
                         >
-                          {ICON_BADGES[a.iconKey] ?? "ACH"}
+                          <img
+                            src={`/assets/ui/ach-${ICON_BADGES[a.iconKey] ? a.iconKey : "star"}.png`}
+                            alt={a.name}
+                            className="w-8 h-8 pixel-art"
+                          />
                         </span>
                         <div>
                           <h2 className="font-arcade-title text-xs text-[#fef8e6]">{a.name}</h2>

@@ -1,20 +1,20 @@
 @import "tailwindcss";
 
 :root {
-  --arcade-bg: #121629;
-  --arcade-panel: #1c2340;
-  --arcade-panel-dark: #141930;
-  --arcade-border: #0a0d1a;
-  --arcade-highlight: #3a4678;
-  --arcade-cream: #fef8e6;
-  --arcade-muted: #b8c2dc;
-  --arcade-gold: #f5b935;
-  --arcade-gold-dark: #b4690e;
-  --arcade-green: #3ac463;
-  --arcade-green-dark: #1e7a3b;
-  --arcade-red: #e84545;
-  --arcade-red-dark: #941f27;
-  --arcade-sky: #38a3f1;
+  --arcade-bg: #1b162c;
+  --arcade-panel: #26213e;
+  --arcade-panel-dark: #181329;
+  --arcade-border: #120e1d;
+  --arcade-highlight: #473f6e;
+  --arcade-cream: #fff6df;
+  --arcade-muted: #b8b3d1;
+  --arcade-gold: #f7bd3b;
+  --arcade-gold-dark: #b66e14;
+  --arcade-green: #43c968;
+  --arcade-green-dark: #1e7e43;
+  --arcade-red: #e64855;
+  --arcade-red-dark: #911f32;
+  --arcade-sky: #46b5f6;
   --font-display: "Press Start 2P", monospace;
   --font-ui: "Silkscreen", monospace;
   --font-body: "VT323", monospace;

@@ -231,8 +231,12 @@ export function InventoryPage() {
                         <img
                           src={previewUrl}
                           alt={item.name}
-                          className={`pixel-art max-h-20 max-w-full object-contain ${
-                            item.category === "SCENE" ? "w-full h-full object-cover" : ""
+                          className={`pixel-art ${
+                            item.category === "SCENE"
+                              ? "w-full h-full object-cover"
+                              : item.category === "OBSTACLE_SKIN"
+                                ? "w-14 h-20 object-cover object-top"
+                                : "max-h-20 max-w-full object-contain"
                           }`}
                         />
                       )}

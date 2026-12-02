@@ -35,6 +35,14 @@ const MODE_LABELS: Record<GameModeSlug, string> = {
   daily_challenge: "DAILY CHALLENGE",
 };
 
+function getFlightMedal(score: number): { name: string; icon: string } | null {
+  if (score >= 75) return { name: "PLATINUM ACE", icon: "/assets/ui/medal-platinum.png" };
+  if (score >= 35) return { name: "GOLD WING", icon: "/assets/ui/medal-gold.png" };
+  if (score >= 15) return { name: "SILVER FLYER", icon: "/assets/ui/medal-silver.png" };
+  if (score >= 5) return { name: "BRONZE PILOT", icon: "/assets/ui/medal-bronze.png" };
+  return null;
+}
+
 export function PlayPage() {
   const params = useParams<{ mode?: string }>();
   const navigate = useNavigate();
@@ -285,20 +293,21 @@ export function PlayPage() {
         {/* Top Compact Arcade HUD Strip */}
         <div className="w-full max-w-[440px] flex items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-1.5">
-            <span className="px-2 py-1 bg-[#1c2340] border-2 border-[#0a0d1a] font-bold text-[#f5b935]">
+            <span className="inline-flex items-center gap-1.5 px-2 py-1 bg-[#26213e] border-2 border-[#120e1d] font-bold text-[#f7bd3b]">
+              <img src={`/assets/ui/mode-${mode}.png`} alt="" className="w-4 h-4 pixel-art" />
               {MODE_LABELS[mode]}
             </span>
             <span
-              className={`px-2 py-1 border-2 border-[#0a0d1a] text-[10px] font-bold ${
+              className={`px-2 py-1 border-2 border-[#120e1d] text-[10px] font-bold ${
                 isVerifiedMode
-                  ? "bg-[#1e7a3b] text-white"
-                  : "bg-[#334155] text-[#cbd5e1]"
+                  ? "bg-[#1e7e43] text-white"
+                  : "bg-[#352e54] text-[#d7d2eb]"
               }`}
             >
               {isVerifiedMode ? "RANKED" : "PRACTICE"}
             </span>
             {activeSettings.showFps && (
-              <span className="px-1.5 py-1 bg-[#141930] border-2 border-[#0a0d1a] text-[10px] text-[#38a3f1]">
+              <span className="px-1.5 py-1 bg-[#181329] border-2 border-[#120e1d] text-[10px] text-[#46b5f6]">
                 {fps} FPS
               </span>
             )}
@@ -308,8 +317,13 @@ export function PlayPage() {
             <button
               type="button"
               onClick={toggleMusic}
-              className="px-2 py-1 bg-[#232c50] border-2 border-[#0a0d1a] text-[11px] hover:bg-[#313d6e] cursor-pointer"
+              className="inline-flex items-center gap-1 px-2 py-1 bg-[#2b2547] border-2 border-[#120e1d] text-[11px] hover:bg-[#3a335e] cursor-pointer"
             >
+              <img
+                src={musicOn ? "/assets/ui/icon-sound-on.png" : "/assets/ui/icon-sound-off.png"}
+                alt=""
+                className="w-3.5 h-3.5 pixel-art"
+              />
               {musicOn ? "BGM: ON" : "BGM: OFF"}
             </button>
             {modeConfig.allowPause && (gameState === "PLAYING" || gameState === "PAUSED") && (
@@ -321,8 +335,13 @@ export function PlayPage() {
                   if (gameState === "PLAYING") adapterRef.current?.pause();
                   else adapterRef.current?.resume();
                 }}
-                className="px-2.5 py-1 bg-[#f5b935] text-[#121629] font-bold border-2 border-[#0a0d1a] text-[11px] cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1 bg-[#f7bd3b] text-[#120e1d] font-bold border-2 border-[#120e1d] text-[11px] cursor-pointer"
               >
+                <img
+                  src={gameState === "PAUSED" ? "/assets/ui/icon-play.png" : "/assets/ui/icon-pause.png"}
+                  alt=""
+                  className="w-3.5 h-3.5 pixel-art"
+                />
                 {gameState === "PAUSED" ? "RESUME" : "PAUSE"}
               </button>
             )}
@@ -446,10 +465,29 @@ export function PlayPage() {
               data-testid="results-overlay"
             >
               <div className="pixel-panel w-full max-w-[345px] p-4 space-y-3">
-                <div className="text-center border-b-2 border-[#0a0d1a] pb-2">
-                  <h2 className="font-arcade-title text-sm text-[#f5b935]">FLIGHT COMPLETE</h2>
+                <div className="text-center border-b-2 border-[#120e1d] pb-2">
+                  <div className="flex items-center justify-center gap-2">
+                    {(() => {
+                      const finalScore = summary ? summary.verifiedScore : (lastOutcome?.score ?? score);
+                      const medal = getFlightMedal(finalScore);
+                      return medal ? (
+                        <img src={medal.icon} alt={medal.name} className="w-10 h-10 pixel-art" />
+                      ) : null;
+                    })()}
+                    <div>
+                      <h2 className="font-arcade-title text-sm text-[#f7bd3b]">FLIGHT COMPLETE</h2>
+                      {(() => {
+                        const finalScore = summary ? summary.verifiedScore : (lastOutcome?.score ?? score);
+                        const medal = getFlightMedal(finalScore);
+                        return medal ? (
+                          <div className="text-[10px] text-[#46b5f6] font-bold mt-0.5">{medal.name}</div>
+                        ) : null;
+                      })()}
+                    </div>
+                  </div>
                   {summary?.isPersonalRecord && (
-                    <span className="inline-block mt-1 px-2 py-0.5 text-[10px] font-bold bg-[#3ac463] text-[#091e10]">
+                    <span className="inline-flex items-center gap-1 mt-1.5 px-2 py-0.5 text-[10px] font-bold bg-[#43c968] text-[#091e10]">
+                      <img src="/assets/ui/icon-crown.png" alt="" className="w-3.5 h-3.5 pixel-art" />
                       NEW PERSONAL RECORD!
                     </span>
                   )}

@@ -2,6 +2,7 @@ import kaboom, { type KaboomCtx } from "kaboom";
 import { GameSimulation } from "@skyhop/game-core";
 import {
   ALL_COSMETICS_CATALOG,
+  BIRD_FRAME_COUNT,
   BIRD_SPRITE_HEIGHT,
   BIRD_SPRITE_WIDTH,
   BIRD_START_Y,
@@ -22,6 +23,21 @@ import {
 import { GameStateMachine } from "./stateMachine.js";
 import type { EngineEvents, EngineSessionConfig, IGameEngineAdapter } from "./types.js";
 
+const PARTICLE_SPRITE_NAMES = [
+  "puff",
+  "feather",
+  "frost",
+  "ember",
+  "star",
+  "bolt",
+  "ghost",
+  "sakura",
+  "bubble",
+  "rainbow",
+] as const;
+
+type ParticleSpriteName = (typeof PARTICLE_SPRITE_NAMES)[number];
+
 interface PooledParticle {
   active: boolean;
   x: number;
@@ -32,7 +48,10 @@ interface PooledParticle {
   life: number;
   maxLife: number;
   color: [number, number, number];
-  kind: "rect" | "ring";
+  kind: "rect" | "ring" | "sprite";
+  spriteName?: ParticleSpriteName;
+  angle: number;
+  spin: number;
 }
 
 interface ScorePopup {
@@ -132,6 +151,8 @@ export class KaboomGameAdapter implements IGameEngineAdapter {
     maxLife: 0.5,
     color: [255, 255, 255],
     kind: "rect",
+    angle: 0,
+    spin: 0,
   }));
 
   private popupPool: ScorePopup[] = Array.from({ length: MAX_POPUPS }, () => ({
@@ -189,7 +210,7 @@ export class KaboomGameAdapter implements IGameEngineAdapter {
       loadingScreen: false,
       debug: false,
       pixelDensity: Math.min(window.devicePixelRatio || 1, 2),
-      background: [18, 22, 41],
+      background: [27, 22, 44],
     });
     this.k = k;
 
@@ -339,12 +360,15 @@ export class KaboomGameAdapter implements IGameEngineAdapter {
     if (!this.k) return;
 
     const tasks: Promise<void>[] = [
-      this.ensureSprite(`bird:${loadout.birdSkin}`, `/assets/birds/${loadout.birdSkin}.png`, 3),
+      this.ensureSprite(`bird:${loadout.birdSkin}`, `/assets/birds/${loadout.birdSkin}.png`, BIRD_FRAME_COUNT),
       this.ensureSprite(`scene:${sceneCfg.slug}:sky`, sceneCfg.assets.sky),
       this.ensureSprite(`scene:${sceneCfg.slug}:far`, sceneCfg.assets.far),
       this.ensureSprite(`scene:${sceneCfg.slug}:mid`, sceneCfg.assets.mid),
       this.ensureSprite(`scene:${sceneCfg.slug}:ground`, sceneCfg.assets.ground),
       this.ensureSprite(`scene:${sceneCfg.slug}:obstacle`, sceneCfg.assets.obstacle),
+      ...PARTICLE_SPRITE_NAMES.map((name) =>
+        this.ensureSprite(`particle:${name}`, `/assets/effects/particles/${name}.png`)
+      ),
     ];
 
     if (loadout.obstacleSkin && loadout.obstacleSkin !== "obstacle-scene-default") {
@@ -447,7 +471,9 @@ export class KaboomGameAdapter implements IGameEngineAdapter {
     size: number,
     maxLife: number,
     color: [number, number, number],
-    kind: "rect" | "ring" = "rect"
+    kind: "rect" | "ring" | "sprite" = "rect",
+    spriteName?: ParticleSpriteName,
+    spin = 0
   ): void {
     if (this.settings.reducedMotion) return;
     for (const p of this.particlePool) {
@@ -462,6 +488,9 @@ export class KaboomGameAdapter implements IGameEngineAdapter {
         p.maxLife = maxLife;
         p.color = color;
         p.kind = kind;
+        p.spriteName = spriteName;
+        p.angle = Math.random() * 30 - 15;
+        p.spin = spin;
         return;
       }
     }
@@ -489,21 +518,29 @@ export class KaboomGameAdapter implements IGameEngineAdapter {
 
     if (style === "ring") {
       this.spawnParticle(x - 4, y + 10, -25, 18, 10, 0.35, rgb, "ring");
-    } else if (style === "burst" || style === "lightning") {
+      this.spawnParticle(x - 10, y + 8, -45, 22, 12, 0.3, rgb, "sprite", "puff");
+    } else if (style === "burst") {
       for (let i = 0; i < 6; i++) {
         const ang = (Math.PI * 2 * i) / 6;
-        this.spawnParticle(x - 4, y + 4, Math.cos(ang) * 95 - 30, Math.sin(ang) * 95, 4, 0.32, rgb);
+        this.spawnParticle(x - 4, y + 4, Math.cos(ang) * 95 - 30, Math.sin(ang) * 95, 12, 0.36, rgb, "sprite", "star", 120);
+      }
+    } else if (style === "lightning") {
+      for (let i = 0; i < 5; i++) {
+        const ang = (Math.PI * 2 * i) / 5;
+        this.spawnParticle(x - 4, y + 6, Math.cos(ang) * 105 - 25, Math.sin(ang) * 105, 13, 0.3, rgb, "sprite", "bolt", 80);
       }
     } else {
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < 3; i++) {
         this.spawnParticle(
           x - 10,
-          y + 6 + (i - 1.5) * 3,
+          y + 7 + (i - 1) * 4,
           -55 - Math.random() * 35,
-          20 + Math.random() * 40,
-          4,
-          0.3,
-          rgb
+          18 + Math.random() * 35,
+          12,
+          0.32,
+          rgb,
+          "sprite",
+          "puff"
         );
       }
     }
@@ -512,16 +549,33 @@ export class KaboomGameAdapter implements IGameEngineAdapter {
   private emitTrailParticle(x: number, y: number): void {
     if (this.settings.reducedMotion) return;
     const trailItem = ALL_COSMETICS_CATALOG.find((c) => c.slug === this.loadout.particleTrail);
+    const style = (trailItem?.metadata?.style as string) || "breeze";
     const colors = (trailItem?.metadata?.colors as string[]) || ["#ffffff"];
     const chosen = colors[Math.floor(Math.random() * colors.length)] ?? "#ffffff";
+
+    const spriteByStyle: Record<string, ParticleSpriteName> = {
+      breeze: "puff",
+      feathers: "feather",
+      frost: "frost",
+      embers: "ember",
+      rainbow: "rainbow",
+      stars: "star",
+    };
+    const spriteName = spriteByStyle[style] ?? "puff";
+    const size = style === "feathers" || style === "stars" ? 13 : 11;
+    const spin = style === "feathers" ? 160 : style === "frost" || style === "stars" ? 90 : 0;
+
     this.spawnParticle(
-      x - 14,
+      x - 16,
       y + (Math.random() * 8 - 4),
       -70 - Math.random() * 30,
       Math.random() * 24 - 12,
-      4,
-      0.38,
-      hexToRgbTuple(chosen)
+      size,
+      0.42,
+      hexToRgbTuple(chosen),
+      "sprite",
+      spriteName,
+      spin
     );
   }
 
@@ -532,21 +586,74 @@ export class KaboomGameAdapter implements IGameEngineAdapter {
     const color = hexToRgbTuple((goItem?.metadata?.color as string) || "#ffffff");
 
     if (style === "ghost") {
-      for (let i = 0; i < 10; i++) {
-        this.spawnParticle(x + (Math.random() * 18 - 9), y, Math.random() * 20 - 10, -85 - Math.random() * 55, 6, 0.85, color);
+      this.spawnParticle(x, y - 4, 0, -68, 22, 0.9, color, "sprite", "ghost", 0);
+      for (let i = 0; i < 8; i++) {
+        this.spawnParticle(
+          x + (Math.random() * 22 - 11),
+          y + 4,
+          Math.random() * 24 - 12,
+          -80 - Math.random() * 55,
+          12,
+          0.75,
+          color,
+          "sprite",
+          "puff"
+        );
       }
     } else if (style === "supernova") {
-      this.spawnParticle(x, y, 0, 0, 14, 0.5, color, "ring");
+      this.spawnParticle(x, y, 0, 0, 14, 0.55, color, "ring");
+      for (let i = 0; i < 14; i++) {
+        const ang = (Math.PI * 2 * i) / 14;
+        const spd = 85 + Math.random() * 115;
+        this.spawnParticle(
+          x,
+          y,
+          Math.cos(ang) * spd,
+          Math.sin(ang) * spd,
+          14,
+          0.65,
+          color,
+          "sprite",
+          i % 2 === 0 ? "star" : "ember",
+          140
+        );
+      }
+    } else if (style === "shatter") {
+      const shatterColors: Array<[number, number, number]> = [
+        [77, 246, 255],
+        [140, 120, 255],
+        [255, 255, 255],
+        [255, 112, 186],
+      ];
       for (let i = 0; i < 18; i++) {
-        const ang = (Math.PI * 2 * i) / 18;
-        const spd = 80 + Math.random() * 120;
-        this.spawnParticle(x, y, Math.cos(ang) * spd, Math.sin(ang) * spd, 5, 0.65, color);
+        const ang = Math.random() * Math.PI * 2;
+        const spd = 55 + Math.random() * 125;
+        this.spawnParticle(
+          x,
+          y,
+          Math.cos(ang) * spd,
+          Math.sin(ang) * spd - 35,
+          6,
+          0.6,
+          shatterColors[i % shatterColors.length]!
+        );
       }
     } else {
-      for (let i = 0; i < 14; i++) {
+      for (let i = 0; i < 12; i++) {
         const ang = Math.random() * Math.PI * 2;
         const spd = 50 + Math.random() * 110;
-        this.spawnParticle(x, y, Math.cos(ang) * spd, Math.sin(ang) * spd - 40, 5, 0.55, color);
+        this.spawnParticle(
+          x,
+          y,
+          Math.cos(ang) * spd,
+          Math.sin(ang) * spd - 40,
+          13,
+          0.58,
+          color,
+          "sprite",
+          i % 3 === 0 ? "star" : "feather",
+          180
+        );
       }
     }
   }
@@ -619,6 +726,7 @@ export class KaboomGameAdapter implements IGameEngineAdapter {
         }
         p.x += p.vx * dt;
         p.y += p.vy * dt;
+        p.angle += p.spin * dt;
         if (p.kind === "ring") p.size += 85 * dt;
       }
 
@@ -637,13 +745,13 @@ export class KaboomGameAdapter implements IGameEngineAdapter {
       }
     }
 
-    // Wing flap animation cycle
+    // Wing flap animation cycle (4-frame pose-to-pose loop)
     if (this.fsm.state === "READY" || this.fsm.state === "COUNTDOWN" || this.fsm.state === "PLAYING") {
       this.wingTimer += dt;
-      const interval = this.fsm.state === "PLAYING" ? 0.09 : 0.16;
+      const interval = this.fsm.state === "PLAYING" ? 0.085 : 0.13;
       if (this.wingTimer >= interval) {
         this.wingTimer = 0;
-        this.wingFrame = (this.wingFrame + 1) % 3;
+        this.wingFrame = (this.wingFrame + 1) % BIRD_FRAME_COUNT;
       }
     }
 
@@ -689,7 +797,8 @@ export class KaboomGameAdapter implements IGameEngineAdapter {
 
       if (stepRes.flapped) {
         this.flapTicks.push(currentTick);
-        this.wingFrame = 0;
+        this.wingFrame = 2; // Snap into Power Downstroke frame for tactile wingbeat punch!
+        this.wingTimer = 0;
         this.emitFlapParticles(st.birdX, st.birdY);
         this.events.onFlap?.();
       }
@@ -773,21 +882,44 @@ export class KaboomGameAdapter implements IGameEngineAdapter {
       k.drawSprite({ sprite: midKey, pos: k.vec2(Math.floor(midOffset + WORLD_WIDTH + shakeX), shakeY), width: WORLD_WIDTH, height: GROUND_Y });
     }
 
-    // 4. Environmental weather / ambiance particles (subtle & non-obstructive)
+    // 4. Environmental weather / ambiance particles (pixel-art sprites + subtle atmospheric motes)
     if (!this.settings.reducedMotion) {
+      const envSpriteMap: Partial<Record<SceneVisualConfig["particleType"], ParticleSpriteName>> = {
+        sakura: "sakura",
+        bubbles: "bubble",
+        snow: "frost",
+        embers: "ember",
+        ghost_wisps: "ghost",
+      };
+      const envSprite = envSpriteMap[scene.particleType];
+      const envSpriteKey = envSprite ? `particle:${envSprite}` : null;
+      const hasEnvSprite = Boolean(envSpriteKey && this.loadedSprites.has(envSpriteKey));
       const [pr, pg, pb] = hexToRgbTuple(scene.particleColor);
+
       for (const ep of this.envParticles) {
-        k.drawRect({
-          pos: k.vec2(Math.floor(ep.x), Math.floor(ep.y)),
-          width: ep.size,
-          height: scene.particleType === "rain" ? 9 : ep.size,
-          color: k.rgb(pr, pg, pb),
-          opacity: ep.alpha,
-        });
+        if (hasEnvSprite && envSpriteKey) {
+          const sz = scene.particleType === "ghost_wisps" ? 12 : scene.particleType === "bubbles" ? 10 : 9;
+          k.drawSprite({
+            sprite: envSpriteKey,
+            pos: k.vec2(Math.floor(ep.x), Math.floor(ep.y)),
+            width: sz,
+            height: sz,
+            anchor: "center",
+            opacity: Math.min(0.85, ep.alpha + 0.15),
+          });
+        } else {
+          k.drawRect({
+            pos: k.vec2(Math.floor(ep.x), Math.floor(ep.y)),
+            width: ep.size,
+            height: scene.particleType === "rain" ? 10 : ep.size,
+            color: k.rgb(pr, pg, pb),
+            opacity: ep.alpha,
+          });
+        }
       }
     }
 
-    // 5. Obstacles (with bespoke scene or equipped obstacle skin override)
+    // 5. Obstacles (non-stretching Cap + Tiled Shaft rendering at exact 2x art pixel scale!)
     const obsSpriteKey =
       this.loadout.obstacleSkin &&
       this.loadout.obstacleSkin !== "obstacle-scene-default" &&
@@ -798,34 +930,74 @@ export class KaboomGameAdapter implements IGameEngineAdapter {
     if (st && (this.fsm.state === "PLAYING" || this.fsm.state === "PAUSED" || this.fsm.state === "GAME_OVER" || this.fsm.state === "RESULTS")) {
       const hasObsSprite = this.loadedSprites.has(obsSpriteKey);
       const [or, og, ob] = hexToRgbTuple(scene.obstaclePrimary);
+      const TEX_H = 256;
+      const TILE_START_Y = 64;
+      const TILE_H = 192; // Exact LCM of 64px (32 art-px) and 48px (24 art-px) shaft repeat periods!
+
+      const drawPillarUnstretched = (px: number, py: number, w: number, totalH: number, isTop: boolean) => {
+        if (totalH <= 0) return;
+        const clampedFirst = Math.min(totalH, TEX_H);
+        if (isTop) {
+          // Top pillar: cap sits at bottom edge (py + totalH) facing the gap!
+          k.drawSprite({
+            sprite: obsSpriteKey,
+            pos: k.vec2(px, Math.floor(py + totalH - clampedFirst)),
+            width: w,
+            height: clampedFirst,
+            flipY: true,
+            quad: k.quad(0, 0, 1, clampedFirst / TEX_H),
+          });
+          let remaining = totalH - clampedFirst;
+          let cursorBottom = Math.floor(py + totalH - clampedFirst);
+          while (remaining > 0) {
+            const chunk = Math.min(remaining, TILE_H);
+            cursorBottom -= chunk;
+            k.drawSprite({
+              sprite: obsSpriteKey,
+              pos: k.vec2(px, cursorBottom),
+              width: w,
+              height: chunk,
+              flipY: true,
+              quad: k.quad(0, TILE_START_Y / TEX_H, 1, chunk / TEX_H),
+            });
+            remaining -= chunk;
+          }
+        } else {
+          // Bottom pillar: cap sits at top edge (py) facing the gap!
+          k.drawSprite({
+            sprite: obsSpriteKey,
+            pos: k.vec2(px, py),
+            width: w,
+            height: clampedFirst,
+            quad: k.quad(0, 0, 1, clampedFirst / TEX_H),
+          });
+          let remaining = totalH - clampedFirst;
+          let cursorTop = py + clampedFirst;
+          while (remaining > 0) {
+            const chunk = Math.min(remaining, TILE_H);
+            k.drawSprite({
+              sprite: obsSpriteKey,
+              pos: k.vec2(px, cursorTop),
+              width: w,
+              height: chunk,
+              quad: k.quad(0, TILE_START_Y / TEX_H, 1, chunk / TEX_H),
+            });
+            cursorTop += chunk;
+            remaining -= chunk;
+          }
+        }
+      };
 
       for (const obs of st.obstacles) {
         if (obs.x > WORLD_WIDTH + 60 || obs.x + obs.width < -60) continue;
         const gapTop = obs.gapCenterY - obs.gapHeight / 2;
         const gapBottom = obs.gapCenterY + obs.gapHeight / 2;
-        const topHeight = Math.max(0, gapTop);
-        const bottomHeight = Math.max(0, GROUND_Y - gapBottom);
+        const topHeight = Math.max(0, Math.round(gapTop));
+        const bottomHeight = Math.max(0, Math.round(GROUND_Y - gapBottom));
 
         if (hasObsSprite) {
-          // Top pillar (flipped vertically so lip cap faces the gap!)
-          if (topHeight > 0) {
-            k.drawSprite({
-              sprite: obsSpriteKey,
-              pos: k.vec2(Math.floor(obs.x + shakeX), Math.floor(shakeY)),
-              width: obs.width,
-              height: topHeight,
-              flipY: true,
-            });
-          }
-          // Bottom pillar (lip cap at top facing the gap)
-          if (bottomHeight > 0) {
-            k.drawSprite({
-              sprite: obsSpriteKey,
-              pos: k.vec2(Math.floor(obs.x + shakeX), Math.floor(gapBottom + shakeY)),
-              width: obs.width,
-              height: bottomHeight,
-            });
-          }
+          drawPillarUnstretched(Math.floor(obs.x + shakeX), Math.floor(shakeY), obs.width, topHeight, true);
+          drawPillarUnstretched(Math.floor(obs.x + shakeX), Math.floor(gapBottom + shakeY), obs.width, bottomHeight, false);
         } else {
           k.drawRect({
             pos: k.vec2(obs.x + shakeX, shakeY),
@@ -860,7 +1032,7 @@ export class KaboomGameAdapter implements IGameEngineAdapter {
       k.drawRect({ pos: k.vec2(0, GROUND_Y), width: WORLD_WIDTH, height: GROUND_HEIGHT, color: k.rgb(gr, gg, gb) });
     }
 
-    // 7. Pooled Trail / Flap / Game-Over Particles
+    // 7. Pooled Trail / Flap / Game-Over Particles (pixel-art sprites + rings + voxels)
     for (const p of this.particlePool) {
       if (!p.active) continue;
       const alpha = Math.max(0, Math.min(1, p.life / p.maxLife));
@@ -871,6 +1043,17 @@ export class KaboomGameAdapter implements IGameEngineAdapter {
           fill: false,
           outline: { width: 2, color: k.rgb(p.color[0], p.color[1], p.color[2]) },
           opacity: alpha * 0.85,
+        });
+      } else if (p.kind === "sprite" && p.spriteName && this.loadedSprites.has(`particle:${p.spriteName}`)) {
+        const curSz = Math.max(6, Math.round(p.size * (0.65 + 0.35 * alpha)));
+        k.drawSprite({
+          sprite: `particle:${p.spriteName}`,
+          pos: k.vec2(Math.floor(p.x + shakeX), Math.floor(p.y + shakeY)),
+          width: curSz,
+          height: curSz,
+          anchor: "center",
+          angle: p.angle,
+          opacity: alpha,
         });
       } else {
         k.drawRect({
@@ -912,35 +1095,46 @@ export class KaboomGameAdapter implements IGameEngineAdapter {
       });
     }
 
-    // 9. Floating "+1" Score Popups
+    // 9. Floating "+1" Score Popups with crisp outline shadow
     for (const pop of this.popupPool) {
       if (!pop.active) continue;
+      const op = Math.min(1, pop.life * 2);
+      k.drawText({
+        text: pop.text,
+        size: 16,
+        pos: k.vec2(pop.x + 2, pop.y + 2),
+        color: k.rgb(27, 20, 38),
+        opacity: op,
+      });
       k.drawText({
         text: pop.text,
         size: 16,
         pos: k.vec2(pop.x, pop.y),
-        color: k.rgb(254, 240, 138),
-        opacity: Math.min(1, pop.life * 2),
+        color: k.rgb(255, 245, 166),
+        opacity: op,
       });
     }
 
-    // 10. Crisp arcade in-canvas score counter during active flight
+    // 10. Crisp arcade in-canvas score counter with bold pixel outline for legibility on every world
     if (st && (this.fsm.state === "PLAYING" || this.fsm.state === "PAUSED")) {
       const scoreStr = String(st.score);
-      // Drop shadow for legibility on any bright/dark scene
+      const sx = WORLD_WIDTH / 2;
+      const sy = 54;
+      for (const [ox, oy] of [[-2, 0], [2, 0], [0, -2], [0, 2], [3, 4]] as const) {
+        k.drawText({
+          text: scoreStr,
+          size: 42,
+          pos: k.vec2(sx + ox, sy + oy),
+          anchor: "center",
+          color: k.rgb(27, 20, 38),
+        });
+      }
       k.drawText({
         text: scoreStr,
         size: 42,
-        pos: k.vec2(WORLD_WIDTH / 2 + 3, 56 + 3),
+        pos: k.vec2(sx, sy),
         anchor: "center",
-        color: k.rgb(12, 14, 24),
-      });
-      k.drawText({
-        text: scoreStr,
-        size: 42,
-        pos: k.vec2(WORLD_WIDTH / 2, 56),
-        anchor: "center",
-        color: k.rgb(255, 250, 230),
+        color: k.rgb(255, 246, 223),
       });
     }
 

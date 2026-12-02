@@ -55,17 +55,23 @@ export function MainMenuPage() {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Left: Arcade Marquee & Live Equipped Stage */}
         <section className="lg:col-span-7 pixel-panel p-5 space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-[#0a0d1a] pb-4">
-            <div>
-              <p className="text-[11px] uppercase text-[#38a3f1] tracking-widest">
-                INSERT COIN &bull; KABOOM ENGINE
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-[#120e1d] pb-4">
+            <div className="space-y-1">
+              <p className="text-[10px] uppercase text-[#46b5f6] tracking-widest">
+                INSERT COIN &bull; GILDED SKYWAY EDITION
               </p>
-              <h1 className="font-arcade-title text-2xl sm:text-3xl text-[#f5b935] mt-1">
-                SKYHOP ARCADE
-              </h1>
+              <div className="flex items-center gap-3">
+                <img
+                  src="/assets/ui/skyhop-logo.png"
+                  alt="SKYHOP Arcade"
+                  className="h-12 sm:h-14 w-auto pixel-art object-contain"
+                />
+                <h1 className="sr-only">SKYHOP ARCADE</h1>
+              </div>
             </div>
-            <span className="px-2.5 py-1 bg-[#141930] border-2 border-[#0a0d1a] text-xs text-[#3ac463]">
-              60 TPS VERIFIED
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#181329] border-2 border-[#120e1d] text-xs text-[#43c968]">
+              <img src="/assets/ui/icon-crown.png" alt="" className="w-4 h-4 pixel-art" />
+              <span>60 TPS VERIFIED</span>
             </span>
           </div>
 
@@ -142,11 +148,18 @@ export function MainMenuPage() {
             {user ? (
               <>
                 <div className="flex items-center gap-3">
-                  <img
-                    src={`/assets/avatars/${user.equipped.avatar}.png`}
-                    alt={user.username}
-                    className="w-14 h-14 pixel-art border-[3px] border-[#0a0d1a]"
-                  />
+                  <div className="relative shrink-0">
+                    <img
+                      src={`/assets/avatars/${user.equipped.avatar}.png`}
+                      alt={user.username}
+                      className="w-14 h-14 pixel-art border-[3px] border-[#0a0d1a]"
+                    />
+                    <img
+                      src={`/assets/frames/${user.equipped.frame}.png`}
+                      alt=""
+                      className="w-14 h-14 pixel-art absolute inset-0 pointer-events-none"
+                    />
+                  </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <h2 className="font-arcade-title text-sm truncate text-[#fef8e6]">
@@ -165,9 +178,12 @@ export function MainMenuPage() {
                         style={{ width: `${user.levelProgressPercent}%` }}
                       />
                     </div>
-                    <div className="flex justify-between text-[10px] text-[#b8c2dc] mt-1">
+                    <div className="flex justify-between text-[10px] text-[#b8b3d1] mt-1">
                       <span>XP {user.currentLevelXp} / {user.nextLevelXp}</span>
-                      <span className="text-[#f5b935] font-bold">{user.walletBalance.toLocaleString()} COINS</span>
+                      <span className="inline-flex items-center gap-1 text-[#f7bd3b] font-bold">
+                        <img src="/assets/ui/icon-coin.png" alt="" className="w-3.5 h-3.5 pixel-art" />
+                        {user.walletBalance.toLocaleString()} COINS
+                      </span>
                     </div>
                   </div>
                 </div>

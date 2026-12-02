@@ -73,8 +73,8 @@ export const BIRD_SKIN_CATALOG: CosmeticSeedEntry[] = [
     sortOrder: 1,
     metadata: { primaryColor: "#c98542", accentColor: "#f6e7cb" },
     assets: [
-      { assetRole: "spritesheet", url: "/assets/birds/classic-sparrow.png", width: 108, height: 28, frameCount: 3 },
-      { assetRole: "preview", url: "/assets/birds/classic-sparrow-preview.png", width: 72, height: 56, frameCount: 1 },
+      { assetRole: "spritesheet", url: "/assets/birds/classic-sparrow.png", width: 176, height: 36, frameCount: 4 },
+      { assetRole: "preview", url: "/assets/birds/classic-sparrow-preview.png", width: 88, height: 72, frameCount: 1 },
     ],
   },
   {
@@ -89,8 +89,8 @@ export const BIRD_SKIN_CATALOG: CosmeticSeedEntry[] = [
     sortOrder: 2,
     metadata: { primaryColor: "#2589e6", accentColor: "#f48c42" },
     assets: [
-      { assetRole: "spritesheet", url: "/assets/birds/bluebird.png", width: 108, height: 28, frameCount: 3 },
-      { assetRole: "preview", url: "/assets/birds/bluebird-preview.png", width: 72, height: 56, frameCount: 1 },
+      { assetRole: "spritesheet", url: "/assets/birds/bluebird.png", width: 176, height: 36, frameCount: 4 },
+      { assetRole: "preview", url: "/assets/birds/bluebird-preview.png", width: 88, height: 72, frameCount: 1 },
     ],
   },
   {
@@ -105,8 +105,8 @@ export const BIRD_SKIN_CATALOG: CosmeticSeedEntry[] = [
     sortOrder: 3,
     metadata: { primaryColor: "#2bb84c", accentColor: "#ef4444" },
     assets: [
-      { assetRole: "spritesheet", url: "/assets/birds/green-parrot.png", width: 108, height: 28, frameCount: 3 },
-      { assetRole: "preview", url: "/assets/birds/green-parrot-preview.png", width: 72, height: 56, frameCount: 1 },
+      { assetRole: "spritesheet", url: "/assets/birds/green-parrot.png", width: 176, height: 36, frameCount: 4 },
+      { assetRole: "preview", url: "/assets/birds/green-parrot-preview.png", width: 88, height: 72, frameCount: 1 },
     ],
   },
   {
@@ -121,8 +121,8 @@ export const BIRD_SKIN_CATALOG: CosmeticSeedEntry[] = [
     sortOrder: 4,
     metadata: { primaryColor: "#8b98a8", accentColor: "#2dd4bf" },
     assets: [
-      { assetRole: "spritesheet", url: "/assets/birds/pigeon.png", width: 108, height: 28, frameCount: 3 },
-      { assetRole: "preview", url: "/assets/birds/pigeon-preview.png", width: 72, height: 56, frameCount: 1 },
+      { assetRole: "spritesheet", url: "/assets/birds/pigeon.png", width: 176, height: 36, frameCount: 4 },
+      { assetRole: "preview", url: "/assets/birds/pigeon-preview.png", width: 88, height: 72, frameCount: 1 },
     ],
   },
   {
@@ -137,8 +137,8 @@ export const BIRD_SKIN_CATALOG: CosmeticSeedEntry[] = [
     sortOrder: 5,
     metadata: { primaryColor: "#1f7a4c", accentColor: "#f59e0b" },
     assets: [
-      { assetRole: "spritesheet", url: "/assets/birds/duck.png", width: 108, height: 28, frameCount: 3 },
-      { assetRole: "preview", url: "/assets/birds/duck-preview.png", width: 72, height: 56, frameCount: 1 },
+      { assetRole: "spritesheet", url: "/assets/birds/duck.png", width: 176, height: 36, frameCount: 4 },
+      { assetRole: "preview", url: "/assets/birds/duck-preview.png", width: 88, height: 72, frameCount: 1 },
     ],
   },
   {
@@ -153,8 +153,8 @@ export const BIRD_SKIN_CATALOG: CosmeticSeedEntry[] = [
     sortOrder: 6,
     metadata: { primaryColor: "#1e293b", accentColor: "#fb923c" },
     assets: [
-      { assetRole: "spritesheet", url: "/assets/birds/penguin.png", width: 108, height: 28, frameCount: 3 },
-      { assetRole: "preview", url: "/assets/birds/penguin-preview.png", width: 72, height: 56, frameCount: 1 },
+      { assetRole: "spritesheet", url: "/assets/birds/penguin.png", width: 176, height: 36, frameCount: 4 },
+      { assetRole: "preview", url: "/assets/birds/penguin-preview.png", width: 88, height: 72, frameCount: 1 },
     ],
   },
   {
@@ -169,8 +169,8 @@ export const BIRD_SKIN_CATALOG: CosmeticSeedEntry[] = [
     sortOrder: 7,
     metadata: { primaryColor: "#7c5338", accentColor: "#fbbf24" },
     assets: [
-      { assetRole: "spritesheet", url: "/assets/birds/owl.png", width: 108, height: 28, frameCount: 3 },
-      { assetRole: "preview", url: "/assets/birds/owl-preview.png", width: 72, height: 56, frameCount: 1 },
+      { assetRole: "spritesheet", url: "/assets/birds/owl.png", width: 176, height: 36, frameCount: 4 },
+      { assetRole: "preview", url: "/assets/birds/owl-preview.png", width: 88, height: 72, frameCount: 1 },
     ],
   },
   {
@@ -185,8 +185,8 @@ export const BIRD_SKIN_CATALOG: CosmeticSeedEntry[] = [
     sortOrder: 8,
     metadata: { primaryColor: "#94a3b8", accentColor: "#22d3ee" },
     assets: [
-      { assetRole: "spritesheet", url: "/assets/birds/robot-bird.png", width: 108, height: 28, frameCount: 3 },
-      { assetRole: "preview", url: "/assets/birds/robot-bird-preview.png", width: 72, height: 56, frameCount: 1 },
+      { assetRole: "spritesheet", url: "/assets/birds/robot-bird.png", width: 176, height: 36, frameCount: 4 },
+      { assetRole: "preview", url: "/assets/birds/robot-bird-preview.png", width: 88, height: 72, frameCount: 1 },
     ],
   },
   {
@@ -201,8 +201,8 @@ export const BIRD_SKIN_CATALOG: CosmeticSeedEntry[] = [
     sortOrder: 9,
     metadata: { primaryColor: "#e7e5e4", accentColor: "#4ade80" },
     assets: [
-      { assetRole: "spritesheet", url: "/assets/birds/skeleton-bird.png", width: 108, height: 28, frameCount: 3 },
-      { assetRole: "preview", url: "/assets/birds/skeleton-bird-preview.png", width: 72, height: 56, frameCount: 1 },
+      { assetRole: "spritesheet", url: "/assets/birds/skeleton-bird.png", width: 176, height: 36, frameCount: 4 },
+      { assetRole: "preview", url: "/assets/birds/skeleton-bird-preview.png", width: 88, height: 72, frameCount: 1 },
     ],
   },
   {
@@ -217,8 +217,8 @@ export const BIRD_SKIN_CATALOG: CosmeticSeedEntry[] = [
     sortOrder: 10,
     metadata: { primaryColor: "#1f2937", accentColor: "#dc2626" },
     assets: [
-      { assetRole: "spritesheet", url: "/assets/birds/ninja-bird.png", width: 108, height: 28, frameCount: 3 },
-      { assetRole: "preview", url: "/assets/birds/ninja-bird-preview.png", width: 72, height: 56, frameCount: 1 },
+      { assetRole: "spritesheet", url: "/assets/birds/ninja-bird.png", width: 176, height: 36, frameCount: 4 },
+      { assetRole: "preview", url: "/assets/birds/ninja-bird-preview.png", width: 88, height: 72, frameCount: 1 },
     ],
   },
   {
@@ -233,8 +233,8 @@ export const BIRD_SKIN_CATALOG: CosmeticSeedEntry[] = [
     sortOrder: 11,
     metadata: { primaryColor: "#c4f1f9", accentColor: "#67e8f9" },
     assets: [
-      { assetRole: "spritesheet", url: "/assets/birds/ghost-bird.png", width: 108, height: 28, frameCount: 3 },
-      { assetRole: "preview", url: "/assets/birds/ghost-bird-preview.png", width: 72, height: 56, frameCount: 1 },
+      { assetRole: "spritesheet", url: "/assets/birds/ghost-bird.png", width: 176, height: 36, frameCount: 4 },
+      { assetRole: "preview", url: "/assets/birds/ghost-bird-preview.png", width: 88, height: 72, frameCount: 1 },
     ],
   },
   {
@@ -249,8 +249,8 @@ export const BIRD_SKIN_CATALOG: CosmeticSeedEntry[] = [
     sortOrder: 12,
     metadata: { primaryColor: "#ea580c", accentColor: "#fde047" },
     assets: [
-      { assetRole: "spritesheet", url: "/assets/birds/phoenix.png", width: 108, height: 28, frameCount: 3 },
-      { assetRole: "preview", url: "/assets/birds/phoenix-preview.png", width: 72, height: 56, frameCount: 1 },
+      { assetRole: "spritesheet", url: "/assets/birds/phoenix.png", width: 176, height: 36, frameCount: 4 },
+      { assetRole: "preview", url: "/assets/birds/phoenix-preview.png", width: 88, height: 72, frameCount: 1 },
     ],
   },
   {
@@ -265,8 +265,8 @@ export const BIRD_SKIN_CATALOG: CosmeticSeedEntry[] = [
     sortOrder: 13,
     metadata: { primaryColor: "#38bdf8", accentColor: "#e879f9" },
     assets: [
-      { assetRole: "spritesheet", url: "/assets/birds/crystal-bird.png", width: 108, height: 28, frameCount: 3 },
-      { assetRole: "preview", url: "/assets/birds/crystal-bird-preview.png", width: 72, height: 56, frameCount: 1 },
+      { assetRole: "spritesheet", url: "/assets/birds/crystal-bird.png", width: 176, height: 36, frameCount: 4 },
+      { assetRole: "preview", url: "/assets/birds/crystal-bird-preview.png", width: 88, height: 72, frameCount: 1 },
     ],
   },
   {
@@ -281,8 +281,8 @@ export const BIRD_SKIN_CATALOG: CosmeticSeedEntry[] = [
     sortOrder: 14,
     metadata: { primaryColor: "#f59e0b", accentColor: "#fef08a" },
     assets: [
-      { assetRole: "spritesheet", url: "/assets/birds/golden-bird.png", width: 108, height: 28, frameCount: 3 },
-      { assetRole: "preview", url: "/assets/birds/golden-bird-preview.png", width: 72, height: 56, frameCount: 1 },
+      { assetRole: "spritesheet", url: "/assets/birds/golden-bird.png", width: 176, height: 36, frameCount: 4 },
+      { assetRole: "preview", url: "/assets/birds/golden-bird-preview.png", width: 88, height: 72, frameCount: 1 },
     ],
   },
   {
@@ -297,8 +297,8 @@ export const BIRD_SKIN_CATALOG: CosmeticSeedEntry[] = [
     sortOrder: 15,
     metadata: { primaryColor: "#4f46e5", accentColor: "#f472b6" },
     assets: [
-      { assetRole: "spritesheet", url: "/assets/birds/cosmic-dragon.png", width: 108, height: 28, frameCount: 3 },
-      { assetRole: "preview", url: "/assets/birds/cosmic-dragon-preview.png", width: 72, height: 56, frameCount: 1 },
+      { assetRole: "spritesheet", url: "/assets/birds/cosmic-dragon.png", width: 176, height: 36, frameCount: 4 },
+      { assetRole: "preview", url: "/assets/birds/cosmic-dragon-preview.png", width: 88, height: 72, frameCount: 1 },
     ],
   },
 ];

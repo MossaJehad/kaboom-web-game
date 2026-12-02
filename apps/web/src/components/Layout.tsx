@@ -27,7 +27,7 @@ export function Layout({ children, compact = false }: { children: React.ReactNod
   return (
     <div className="min-h-screen flex flex-col bg-[var(--arcade-bg)] text-[var(--arcade-cream)] safe-area-pad">
       {/* Arcade Cabinet Header */}
-      <header className="sticky top-0 z-40 bg-[#141930] border-b-[3px] border-[#0a0d1a]">
+      <header className="sticky top-0 z-40 bg-[#181329] border-b-[3px] border-[#120e1d]">
         <div className="max-w-7xl mx-auto px-3 sm:px-5 h-14 flex items-center justify-between gap-2">
           <Link
             to="/"
@@ -88,9 +88,10 @@ export function Layout({ children, compact = false }: { children: React.ReactNod
                   onClick={onNavClick}
                   title="Wallet & Coin History"
                   data-testid="header-wallet-balance"
-                  className="px-2.5 py-1 bg-[#1e2647] border-2 border-[#0a0d1a] text-xs font-bold text-[#f5b935] hover:bg-[#2a3461]"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#26213e] border-2 border-[#120e1d] text-xs font-bold text-[#f7bd3b] hover:bg-[#352e54]"
                 >
-                  {user.walletBalance.toLocaleString()} C
+                  <img src="/assets/ui/icon-coin.png" alt="" className="w-4 h-4 pixel-art shrink-0" />
+                  <span>{user.walletBalance.toLocaleString()} C</span>
                 </Link>
                 <Link
                   to="/profile"
@@ -239,7 +240,7 @@ export function Layout({ children, compact = false }: { children: React.ReactNod
 
       {/* Compact Footer */}
       {!compact && (
-        <footer className="border-t-[3px] border-[#0a0d1a] bg-[#141930] py-4 px-4 mt-8">
+        <footer className="border-t-[3px] border-[#120e1d] bg-[#181329] py-4 px-4 mt-8">
           <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--arcade-muted)]">
             <span>SKYHOP ARCADE &copy; {new Date().getFullYear()} &bull; Powered by Kaboom.js</span>
             <div className="flex flex-wrap items-center gap-4">

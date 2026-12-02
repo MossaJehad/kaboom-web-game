@@ -88,8 +88,15 @@ export function ModeSelectPage() {
               <div key={m.slug} className="pixel-panel p-5 flex flex-col justify-between gap-4">
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <h2 className="font-arcade-title text-base text-[#fef8e6]">{m.name}</h2>
-                    <span className={`px-2 py-0.5 text-[10px] font-bold border border-[#0a0d1a] ${st.badge}`}>
+                    <div className="flex items-center gap-2.5">
+                      <img
+                        src={`/assets/ui/mode-${m.slug}.png`}
+                        alt=""
+                        className="w-10 h-10 pixel-art shrink-0"
+                      />
+                      <h2 className="font-arcade-title text-base text-[#fff6df]">{m.name}</h2>
+                    </div>
+                    <span className={`px-2 py-0.5 text-[10px] font-bold border border-[#120e1d] ${st.badge}`}>
                       {st.difficulty}
                     </span>
                   </div>

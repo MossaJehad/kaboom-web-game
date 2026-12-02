@@ -1,15 +1,18 @@
-const CACHE_NAME = "skyhop-arcade-v1";
+const CACHE_NAME = "skyhop-arcade-v2";
 const PRECACHE_URLS = [
   "/",
   "/manifest.webmanifest",
   "/assets/icons/favicon.png",
   "/assets/icons/icon-192.png",
+  "/assets/ui/skyhop-logo.png",
+  "/assets/ui/icon-coin.png",
   "/assets/birds/classic-sparrow.png",
   "/assets/scenes/sunny-meadow-sky.png",
   "/assets/scenes/sunny-meadow-far.png",
   "/assets/scenes/sunny-meadow-mid.png",
   "/assets/scenes/sunny-meadow-ground.png",
   "/assets/scenes/sunny-meadow-obstacle.png",
+  "/assets/effects/particles/puff.png",
   "/assets/audio/flap.wav",
   "/assets/audio/score.wav",
   "/assets/audio/hit.wav",
