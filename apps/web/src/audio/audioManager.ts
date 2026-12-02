@@ -27,7 +27,7 @@ const SFX_FILES: Record<SoundEffectKey, string> = {
   go: "/assets/audio/go.wav",
 };
 
-class AudioManager {
+export class AudioManager {
   private ctx: AudioContext | null = null;
   private buffers = new Map<string, AudioBuffer>();
   private loading = new Map<string, Promise<AudioBuffer | null>>();
@@ -41,6 +41,10 @@ class AudioManager {
   private ambientSource: AudioBufferSourceNode | null = null;
   private currentAmbientKey: string | null = null;
   private bgmWanted = false;
+  private bgmLoading = false;
+  private ambientLoadingKey: string | null = null;
+  private bgmRequestId = 0;
+  private ambientRequestId = 0;
   private unlocked = false;
 
   private prefs = {
@@ -91,8 +95,11 @@ class AudioManager {
       ctx.resume().catch(() => {});
     }
     this.unlocked = true;
-    if (this.bgmWanted && !this.bgmSource) {
+    if (this.bgmWanted && !this.bgmSource && !this.bgmLoading) {
       void this.startMusic();
+    }
+    if (this.currentAmbientKey && !this.ambientSource && !this.ambientLoadingKey) {
+      void this.playSceneAmbient(this.currentAmbientKey);
     }
   }
 
@@ -160,14 +167,34 @@ class AudioManager {
     src.start();
   }
 
+  private stopNode(node: AudioBufferSourceNode | null): void {
+    if (!node) return;
+    try {
+      node.stop();
+      node.disconnect();
+    } catch {
+      // ignore
+    }
+  }
+
   async startMusic(): Promise<void> {
     this.bgmWanted = true;
     const ctx = this.ensureContext();
     if (!ctx || !this.musicGain || !this.unlocked) return;
-    if (this.bgmSource) return;
+    if (ctx.state === "suspended") {
+      ctx.resume().catch(() => {});
+    }
+    if (this.bgmSource || this.bgmLoading) return;
 
+    const requestId = ++this.bgmRequestId;
+    this.bgmLoading = true;
     const buf = await this.loadBuffer("/assets/audio/bgm-arcade.wav");
-    if (!buf || !this.bgmWanted || this.bgmSource) return;
+    if (requestId === this.bgmRequestId) {
+      this.bgmLoading = false;
+    }
+    if (!buf || !this.bgmWanted || requestId !== this.bgmRequestId) return;
+
+    this.stopNode(this.bgmSource);
     const src = ctx.createBufferSource();
     src.buffer = buf;
     src.loop = true;
@@ -178,27 +205,39 @@ class AudioManager {
 
   stopMusic(): void {
     this.bgmWanted = false;
-    if (this.bgmSource) {
-      try {
-        this.bgmSource.stop();
-        this.bgmSource.disconnect();
-      } catch {
-        // ignore
-      }
-      this.bgmSource = null;
-    }
+    this.bgmLoading = false;
+    this.bgmRequestId++;
+    this.stopNode(this.bgmSource);
+    this.bgmSource = null;
   }
 
   async playSceneAmbient(ambientAudioKey: string): Promise<void> {
-    if (this.currentAmbientKey === ambientAudioKey && this.ambientSource) return;
+    if (
+      this.currentAmbientKey === ambientAudioKey &&
+      (this.ambientSource || this.ambientLoadingKey === ambientAudioKey)
+    ) {
+      return;
+    }
     this.stopSceneAmbient();
     this.currentAmbientKey = ambientAudioKey;
 
     const ctx = this.ensureContext();
     if (!ctx || !this.ambientGain || !this.unlocked) return;
+    if (ctx.state === "suspended") {
+      ctx.resume().catch(() => {});
+    }
 
+    const requestId = ++this.ambientRequestId;
+    this.ambientLoadingKey = ambientAudioKey;
     const buf = await this.loadBuffer(`/assets/audio/${ambientAudioKey}.wav`);
-    if (!buf || this.currentAmbientKey !== ambientAudioKey) return;
+    if (requestId === this.ambientRequestId) {
+      this.ambientLoadingKey = null;
+    }
+    if (!buf || requestId !== this.ambientRequestId || this.currentAmbientKey !== ambientAudioKey) {
+      return;
+    }
+
+    this.stopNode(this.ambientSource);
     const src = ctx.createBufferSource();
     src.buffer = buf;
     src.loop = true;
@@ -208,16 +247,11 @@ class AudioManager {
   }
 
   stopSceneAmbient(): void {
+    this.ambientRequestId++;
     this.currentAmbientKey = null;
-    if (this.ambientSource) {
-      try {
-        this.ambientSource.stop();
-        this.ambientSource.disconnect();
-      } catch {
-        // ignore
-      }
-      this.ambientSource = null;
-    }
+    this.ambientLoadingKey = null;
+    this.stopNode(this.ambientSource);
+    this.ambientSource = null;
   }
 }
 

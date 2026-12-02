@@ -240,16 +240,19 @@ export function PlayPage() {
     }
   }, [mode, user?.id, prepareNewSession]);
 
-  // Sync equipped cosmetics & scene ambient audio to engine adapter
+  // Sync equipped cosmetics to engine adapter
   useEffect(() => {
     const adapter = adapterRef.current;
     if (!adapter) return;
     void adapter.loadCosmetics(activeLoadout);
+  }, [activeLoadout]);
+
+  // Sync scene ambient audio when the equipped scene changes while BGM is enabled
+  useEffect(() => {
+    if (!musicOn) return;
     const sceneCfg = SCENE_CONFIGS[activeLoadout.scene] ?? SCENE_CONFIGS["sunny-meadow"]!;
-    if (musicOn) {
-      void audioManager.playSceneAmbient(sceneCfg.ambientAudioKey);
-    }
-  }, [activeLoadout, musicOn]);
+    void audioManager.playSceneAmbient(sceneCfg.ambientAudioKey);
+  }, [activeLoadout.scene, musicOn]);
 
   // Sync settings
   useEffect(() => {
