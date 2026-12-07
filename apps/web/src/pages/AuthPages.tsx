@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import type { AuthUserDTO } from "@skyhop/shared";
 import { apiRequest, ApiClientError } from "../api/client.js";
 import { Layout } from "../components/Layout.js";
@@ -118,7 +118,10 @@ export function RegisterPage() {
       const res = await apiRequest<{
         user: AuthUserDTO;
         csrfToken: string;
+        emailSent?: boolean;
+        emailProviderConfigured?: boolean;
         devVerificationToken?: string;
+        devVerificationCode?: string;
       }>("/api/auth/register", {
         method: "POST",
         body: {
@@ -136,10 +139,19 @@ export function RegisterPage() {
       });
       setUserDirect(res.user, res.csrfToken);
       pushToast("Account created! +100 Welcome Coins awarded.", "success");
-      if (res.devVerificationToken) {
-        navigate(`/verify-email?token=${encodeURIComponent(res.devVerificationToken)}`);
+      const navState = {
+        emailSent: res.emailSent,
+        emailProviderConfigured: res.emailProviderConfigured,
+        devCode: res.devVerificationCode,
+      };
+      if (res.devVerificationCode) {
+        navigate("/verify-email", { state: navState });
+      } else if (res.devVerificationToken) {
+        navigate(`/verify-email?token=${encodeURIComponent(res.devVerificationToken)}`, {
+          state: navState,
+        });
       } else {
-        navigate("/verify-email");
+        navigate("/verify-email", { state: navState });
       }
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : "Registration failed.");
@@ -246,18 +258,45 @@ export function RegisterPage() {
   );
 }
 
+interface VerifyRouteState {
+  emailSent?: boolean;
+  emailProviderConfigured?: boolean;
+  devCode?: string;
+}
+
 export function VerifyEmailPage() {
   const [searchParams] = useSearchParams();
+  const location = useLocation();
+  const routeState = (location.state as VerifyRouteState | null) ?? null;
   const { user, refreshUser, pushToast } = useApp();
-  const [token, setToken] = useState(searchParams.get("token") ?? "");
+
+  const paramToken = searchParams.get("token") ?? "";
+  const [codeOrToken, setCodeOrToken] = useState(paramToken || routeState?.devCode || "");
+  const [email, setEmail] = useState(user?.email ?? "");
   const [status, setStatus] = useState<"idle" | "verifying" | "verified" | "error">("idle");
   const [message, setMessage] = useState("");
+  const [providerUnconfigured, setProviderUnconfigured] = useState(
+    routeState?.emailProviderConfigured === false
+  );
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const [resending, setResending] = useState(false);
 
-  const submitVerify = async (t: string) => {
-    if (!t.trim()) return;
+  const isSixDigitCode = (val: string) => /^\d{6}$/.test(val.replace(/\s+/g, ""));
+
+  const submitVerify = async (rawInput: string) => {
+    const trimmed = rawInput.trim();
+    if (!trimmed) return;
     setStatus("verifying");
+    setMessage("");
     try {
-      await apiRequest("/api/auth/verify-email", { method: "POST", body: { token: t.trim() } });
+      const payload = isSixDigitCode(trimmed)
+        ? {
+            code: trimmed.replace(/\s+/g, ""),
+            ...(!user && email.trim() ? { email: email.trim() } : {}),
+          }
+        : { token: trimmed };
+
+      await apiRequest("/api/auth/verify-email", { method: "POST", body: payload });
       setStatus("verified");
       setMessage("Email verified successfully! Your account is ready for full competitive play.");
       await refreshUser();
@@ -269,23 +308,49 @@ export function VerifyEmailPage() {
   };
 
   useEffect(() => {
-    const paramToken = searchParams.get("token");
-    if (paramToken) {
-      setToken(paramToken);
+    const nextToken = searchParams.get("token");
+    if (nextToken) {
+      setCodeOrToken(nextToken);
     }
   }, [searchParams]);
 
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = window.setInterval(() => {
+      setResendCooldown((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [resendCooldown]);
+
   const handleResend = async () => {
+    setResending(true);
     try {
-      const res = await apiRequest<{ devVerificationToken?: string }>("/api/auth/resend-verification", {
+      const res = await apiRequest<{
+        emailSent?: boolean;
+        emailProviderConfigured?: boolean;
+        cooldownSeconds?: number;
+        devVerificationCode?: string;
+        devVerificationToken?: string;
+      }>("/api/auth/resend-verification", {
         method: "POST",
       });
-      if (res.devVerificationToken) {
-        setToken(res.devVerificationToken);
+      if (res.devVerificationCode) {
+        setCodeOrToken(res.devVerificationCode);
+      } else if (res.devVerificationToken) {
+        setCodeOrToken(res.devVerificationToken);
       }
-      pushToast("Verification email sent!", "success");
+      if (res.emailProviderConfigured === false) {
+        setProviderUnconfigured(true);
+        pushToast("Outbound email provider is not configured on the server yet.", "warning");
+      } else {
+        setProviderUnconfigured(false);
+        setResendCooldown(res.cooldownSeconds ?? 60);
+        pushToast("New 6-digit verification code sent to your email!", "success");
+      }
     } catch (err) {
-      pushToast(err instanceof ApiClientError ? err.message : "Could not resend email.", "error");
+      pushToast(err instanceof ApiClientError ? err.message : "Could not resend verification code.", "error");
+    } finally {
+      setResending(false);
     }
   };
 
@@ -308,43 +373,90 @@ export function VerifyEmailPage() {
           </div>
         ) : (
           <>
-            <p className="text-xs text-[#b8c2dc]">
-              Enter the verification token sent to your email address to activate full account security.
+            <p className="text-xs text-[#b8c2dc] leading-relaxed">
+              Enter the <strong className="text-[#fef8e6]">6-digit verification code</strong> sent to{" "}
+              <strong className="text-[#f5b935]">{user?.email || "your email address"}</strong> (expires in 15 minutes),
+              or open the direct link in the email.
             </p>
+            {providerUnconfigured && (
+              <div
+                role="alert"
+                className="p-3 bg-[#92400e] border-2 border-[#0a0d1a] text-xs text-[#fef8e6]"
+              >
+                Outbound email delivery is not configured on this deployment yet. Configure{" "}
+                <code className="font-bold">RESEND_API_KEY</code> (recommended) or{" "}
+                <code className="font-bold">SMTP_HOST</code> in your server environment variables.
+              </div>
+            )}
             {status === "error" && (
-              <div className="p-3 bg-[#941f27] border-2 border-[#0a0d1a] text-xs text-white">{message}</div>
+              <div role="alert" className="p-3 bg-[#941f27] border-2 border-[#0a0d1a] text-xs text-white">
+                {message}
+              </div>
             )}
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                void submitVerify(token);
+                void submitVerify(codeOrToken);
               }}
               className="space-y-3"
             >
-              <input
-                type="text"
-                placeholder="Paste verification token..."
-                value={token}
-                onChange={(e) => setToken(e.target.value)}
-                required
-                className="pixel-input text-xs"
-              />
+              {!user && !paramToken && (
+                <div className="space-y-1">
+                  <label htmlFor="verify-email-input" className="block text-xs text-[#b8c2dc]">
+                    Email Address
+                  </label>
+                  <input
+                    id="verify-email-input"
+                    type="email"
+                    placeholder="pilot@example.com"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    required
+                    className="pixel-input text-xs"
+                  />
+                </div>
+              )}
+              <div className="space-y-1">
+                <label htmlFor="verify-code-input" className="block text-xs text-[#b8c2dc]">
+                  {paramToken ? "Verification Token" : "6-Digit Verification Code"}
+                </label>
+                <input
+                  id="verify-code-input"
+                  type="text"
+                  inputMode={paramToken ? "text" : "numeric"}
+                  autoComplete="one-time-code"
+                  placeholder={paramToken ? "Paste verification token..." : "123456"}
+                  value={codeOrToken}
+                  onChange={(e) => setCodeOrToken(e.target.value)}
+                  required
+                  className={
+                    paramToken
+                      ? "pixel-input text-xs"
+                      : "pixel-input text-center font-mono text-lg tracking-[0.4em]"
+                  }
+                />
+              </div>
               <button
                 type="submit"
                 disabled={status === "verifying"}
                 data-testid="verify-email-submit-btn"
-                className="pixel-btn pixel-btn-primary text-xs w-full"
+                className="pixel-btn pixel-btn-primary text-xs w-full py-2.5"
               >
-                {status === "verifying" ? "VERIFYING..." : "VERIFY EMAIL"}
+                {status === "verifying" ? "VERIFYING..." : "VERIFY CODE"}
               </button>
             </form>
             {user && (
               <button
                 type="button"
+                disabled={resending || resendCooldown > 0}
                 onClick={() => void handleResend()}
                 className="pixel-btn pixel-btn-secondary text-xs w-full"
               >
-                Resend Verification Email
+                {resending
+                  ? "SENDING CODE..."
+                  : resendCooldown > 0
+                    ? `Resend Code in ${resendCooldown}s`
+                    : "Resend 6-Digit Code"}
               </button>
             )}
           </>
@@ -358,6 +470,8 @@ export function ForgotPasswordPage() {
   const [email, setEmail] = useState("");
   const [sentMessage, setSentMessage] = useState<string | null>(null);
   const [devToken, setDevToken] = useState<string | null>(null);
+  const [devCode, setDevCode] = useState<string | null>(null);
+  const [providerUnconfigured, setProviderUnconfigured] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -366,14 +480,21 @@ export function ForgotPasswordPage() {
     setError(null);
     setLoading(true);
     try {
-      const res = await apiRequest<{ message: string; devResetToken?: string }>("/api/auth/forgot-password", {
+      const res = await apiRequest<{
+        message: string;
+        emailProviderConfigured?: boolean;
+        devResetToken?: string;
+        devResetCode?: string;
+      }>("/api/auth/forgot-password", {
         method: "POST",
         body: { email },
       });
       setSentMessage(res.message);
+      setProviderUnconfigured(res.emailProviderConfigured === false);
       setDevToken(res.devResetToken ?? null);
+      setDevCode(res.devResetCode ?? null);
     } catch (err) {
-      setError(err instanceof ApiClientError ? err.message : "Could not send password reset link.");
+      setError(err instanceof ApiClientError ? err.message : "Could not send password reset code.");
     } finally {
       setLoading(false);
     }
@@ -384,7 +505,7 @@ export function ForgotPasswordPage() {
       <div className="max-w-md mx-auto pixel-panel p-6 space-y-4">
         <h1 className="font-arcade-title text-base text-[#f5b935]">FORGOT PASSWORD</h1>
         <p className="text-xs text-[#b8c2dc]">
-          Enter your email address and we will send a single-use password reset link.
+          Enter your email address and we will send a single-use 6-digit reset code and direct reset link.
         </p>
 
         {error && (
@@ -393,9 +514,27 @@ export function ForgotPasswordPage() {
           </div>
         )}
 
+        {providerUnconfigured && (
+          <div role="alert" className="p-3 bg-[#92400e] border-2 border-[#0a0d1a] text-xs text-[#fef8e6]">
+            Outbound email delivery is not configured on this server yet (<code>RESEND_API_KEY</code> or{" "}
+            <code>SMTP_HOST</code>).
+          </div>
+        )}
+
         {sentMessage && (
           <div className="p-3 bg-[#1e7a3b] border-2 border-[#0a0d1a] text-xs text-white space-y-2">
             <p>{sentMessage}</p>
+            <Link
+              to={`/reset-password?email=${encodeURIComponent(email)}`}
+              className="block underline font-bold text-[#fef08a]"
+            >
+              Enter 6-Digit Reset Code &rarr;
+            </Link>
+            {devCode && (
+              <p className="text-[11px] text-[#fef08a]">
+                Dev Reset Code: <strong className="font-mono tracking-widest">{devCode}</strong>
+              </p>
+            )}
             {devToken && (
               <Link
                 to={`/reset-password?token=${encodeURIComponent(devToken)}`}
@@ -417,7 +556,7 @@ export function ForgotPasswordPage() {
             className="pixel-input text-xs"
           />
           <button type="submit" disabled={loading} className="pixel-btn pixel-btn-primary text-xs w-full">
-            {loading ? "SENDING..." : "SEND RESET LINK"}
+            {loading ? "SENDING..." : "SEND RESET CODE"}
           </button>
         </form>
       </div>
@@ -429,19 +568,28 @@ export function ResetPasswordPage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { pushToast } = useApp();
-  const [token, setToken] = useState(searchParams.get("token") ?? "");
+  const paramToken = searchParams.get("token") ?? "";
+  const [email, setEmail] = useState(searchParams.get("email") ?? "");
+  const [codeOrToken, setCodeOrToken] = useState(paramToken);
   const [newPassword, setNewPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  const isSixDigitCode = (val: string) => /^\d{6}$/.test(val.replace(/\s+/g, ""));
 
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setLoading(true);
     try {
+      const trimmed = codeOrToken.trim();
+      const body = isSixDigitCode(trimmed)
+        ? { email: email.trim(), code: trimmed.replace(/\s+/g, ""), newPassword }
+        : { token: trimmed, newPassword };
+
       await apiRequest("/api/auth/reset-password", {
         method: "POST",
-        body: { token: token.trim(), newPassword },
+        body,
       });
       pushToast("Password reset successful! Please sign in.", "success");
       navigate("/login");
@@ -456,15 +604,35 @@ export function ResetPasswordPage() {
     <Layout>
       <div className="max-w-md mx-auto pixel-panel p-6 space-y-4">
         <h1 className="font-arcade-title text-base text-[#f5b935]">RESET PASSWORD</h1>
-        {error && <div className="p-3 bg-[#941f27] border-2 border-[#0a0d1a] text-xs text-white">{error}</div>}
+        {error && (
+          <div role="alert" className="p-3 bg-[#941f27] border-2 border-[#0a0d1a] text-xs text-white">
+            {error}
+          </div>
+        )}
         <form onSubmit={onSubmit} className="space-y-3">
+          {!paramToken && (
+            <input
+              type="email"
+              required
+              placeholder="Account email address"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className="pixel-input text-xs"
+            />
+          )}
           <input
             type="text"
             required
-            placeholder="Reset token"
-            value={token}
-            onChange={(e) => setToken(e.target.value)}
-            className="pixel-input text-xs"
+            inputMode={paramToken ? "text" : "numeric"}
+            autoComplete="one-time-code"
+            placeholder={paramToken ? "Reset token" : "6-digit reset code (e.g. 123456)"}
+            value={codeOrToken}
+            onChange={(e) => setCodeOrToken(e.target.value)}
+            className={
+              paramToken
+                ? "pixel-input text-xs"
+                : "pixel-input text-center font-mono text-base tracking-[0.35em]"
+            }
           />
           <input
             type="password"
