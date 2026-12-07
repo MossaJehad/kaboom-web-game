@@ -35,6 +35,7 @@ export function MissionsPage() {
   const { user, pushToast, updateWalletBalanceLocal, refreshUser } = useApp();
   const [missions, setMissions] = useState<MissionItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [claimingId, setClaimingId] = useState<string | null>(null);
 
   const userId = user?.id ?? null;
@@ -45,9 +46,12 @@ export function MissionsPage() {
       return;
     }
     setLoading(true);
+    setError(null);
     try {
       const res = await apiRequest<{ missions: MissionItem[] }>("/api/missions");
       setMissions(res.missions);
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : "Failed to load missions.");
     } finally {
       setLoading(false);
     }
@@ -176,6 +180,14 @@ export function MissionsPage() {
 
         {loading ? (
           <LoadingScreen label="LOADING MISSIONS..." />
+        ) : error ? (
+          <div className="pixel-panel p-8 text-center space-y-3">
+            <h2 className="font-arcade-title text-sm text-[#e84545]">FAILED TO LOAD MISSIONS</h2>
+            <p className="text-xs text-[#b8c2dc]">{error}</p>
+            <button type="button" onClick={() => void load()} className="pixel-btn pixel-btn-primary text-xs">
+              Retry
+            </button>
+          </div>
         ) : (
           <>
             {renderGroup("DAILY MISSIONS", "#38a3f1", daily)}

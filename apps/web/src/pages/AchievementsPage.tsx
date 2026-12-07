@@ -50,6 +50,7 @@ export function AchievementsPage() {
   const [rows, setRows] = useState<AchievementRow[]>([]);
   const [category, setCategory] = useState("ALL");
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [claiming, setClaiming] = useState<string | null>(null);
 
   const userId = user?.id ?? null;
@@ -60,9 +61,12 @@ export function AchievementsPage() {
       return;
     }
     setLoading(true);
+    setError(null);
     try {
       const res = await apiRequest<{ achievements: AchievementRow[] }>("/api/achievements");
       setRows(res.achievements);
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : "Failed to load achievements.");
     } finally {
       setLoading(false);
     }
@@ -148,6 +152,14 @@ export function AchievementsPage() {
 
         {loading ? (
           <LoadingScreen label="LOADING ACHIEVEMENTS..." />
+        ) : error ? (
+          <div className="pixel-panel p-8 text-center space-y-3">
+            <h2 className="font-arcade-title text-sm text-[#e84545]">FAILED TO LOAD ACHIEVEMENTS</h2>
+            <p className="text-xs text-[#b8c2dc]">{error}</p>
+            <button type="button" onClick={() => void load()} className="pixel-btn pixel-btn-primary text-xs">
+              Retry
+            </button>
+          </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
             {filtered.map((a) => {

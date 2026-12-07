@@ -93,6 +93,8 @@ export function InventoryPage() {
       updateEquippedLocal(res.equipped);
       setItems((prev) => prev.map((it) => ({ ...it, equipped: it.isDefault })));
       pushToast("All cosmetics reset to classic defaults.", "info");
+    } catch (err) {
+      pushToast(err instanceof ApiClientError ? err.message : "Failed to reset cosmetics.", "error");
     } finally {
       setBusy(false);
     }

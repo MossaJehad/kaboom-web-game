@@ -24,25 +24,131 @@ type AdminTab =
   | "configs"
   | "audit";
 
+interface AdminAnalytics {
+  totalUsers: number;
+  newUsers24h: number;
+  bannedOrSuspendedUsers: number;
+  totalGames: number;
+  games24h: number;
+  flaggedResults: number;
+  invalidatedResults: number;
+  totalPurchases: number;
+  economy: {
+    circulatingCoins: number;
+    totalCoinsEarned: number;
+    totalCoinsSpent: number;
+  };
+  modeBreakdown7d: Array<{
+    modeSlug: string;
+    games: number;
+    avgScore: number;
+  }>;
+}
+
+interface AdminUserRow {
+  id: string;
+  email: string;
+  username: string;
+  role: string;
+  status: string;
+  wallet: { balance: number; totalEarned: number; totalSpent: number } | null;
+  stats: { level: number; totalGames: number; highestScore: number } | null;
+}
+
+interface AdminReplayRow {
+  id: string;
+  modeSlug: string;
+  verifiedScore: number;
+  clientClaimedScore: number | null;
+  isFlagged: boolean;
+  flagReason: string | null;
+  isInvalidated: boolean;
+  replayPayload: unknown;
+  user?: { id: string; username: string; status: string };
+}
+
+interface AdminTxRow {
+  id: string;
+  createdAt: string;
+  source: string;
+  description: string;
+  amount: number;
+  user?: { id: string; username: string };
+}
+
+interface AdminCosmeticRow {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  category: CosmeticCategory;
+  rarity: CosmeticRarity;
+  price: number;
+  isAvailable: boolean;
+  requiredLevel: number;
+}
+
+interface AdminDailyChallengeRow {
+  id: string;
+  challengeDate: string;
+  targetScore: number;
+  rewardCoins: number;
+}
+
+interface AdminMissionRow {
+  id: string;
+  name: string;
+  cadence: string;
+  rewardCoins: number;
+}
+
+interface AdminAchievementRow {
+  id: string;
+  name: string;
+  targetValue: number;
+  rewardCoins: number;
+}
+
+interface AdminConfigRow {
+  id: string;
+  version: number;
+  modeSlug: string;
+  isActive: boolean;
+  notes: string | null;
+  physicsConfig?: {
+    baseSpeed?: number;
+    baseGap?: number;
+  };
+}
+
+interface AdminAuditLogRow {
+  id: string;
+  createdAt: string;
+  action: string;
+  entityType: string;
+  details: unknown;
+  actor?: { id: string; username: string; role: string } | null;
+}
+
 export function AdminDashboardPage() {
   const { user, pushToast } = useApp();
   const [tab, setTab] = useState<AdminTab>("analytics");
   const [loading, setLoading] = useState(false);
 
   // Real backend states
-  const [analytics, setAnalytics] = useState<Record<string, any> | null>(null);
-  const [users, setUsers] = useState<any[]>([]);
+  const [analytics, setAnalytics] = useState<AdminAnalytics | null>(null);
+  const [users, setUsers] = useState<AdminUserRow[]>([]);
   const [userSearch, setUserSearch] = useState("");
-  const [replays, setReplays] = useState<any[]>([]);
+  const [replays, setReplays] = useState<AdminReplayRow[]>([]);
   const [flaggedOnly, setFlaggedOnly] = useState(false);
-  const [selectedReplay, setSelectedReplay] = useState<any | null>(null);
-  const [transactions, setTransactions] = useState<any[]>([]);
-  const [cosmetics, setCosmetics] = useState<any[]>([]);
-  const [challenges, setChallenges] = useState<any[]>([]);
-  const [missions, setMissions] = useState<any[]>([]);
-  const [achievements, setAchievements] = useState<any[]>([]);
-  const [configs, setConfigs] = useState<any[]>([]);
-  const [auditLogs, setAuditLogs] = useState<any[]>([]);
+  const [selectedReplay, setSelectedReplay] = useState<AdminReplayRow | null>(null);
+  const [transactions, setTransactions] = useState<AdminTxRow[]>([]);
+  const [cosmetics, setCosmetics] = useState<AdminCosmeticRow[]>([]);
+  const [challenges, setChallenges] = useState<AdminDailyChallengeRow[]>([]);
+  const [missions, setMissions] = useState<AdminMissionRow[]>([]);
+  const [achievements, setAchievements] = useState<AdminAchievementRow[]>([]);
+  const [configs, setConfigs] = useState<AdminConfigRow[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AdminAuditLogRow[]>([]);
 
   // Inline forms
   const [coinAdjTarget, setCoinAdjTarget] = useState<{ id: string; username: string } | null>(null);
@@ -75,44 +181,45 @@ export function AdminDashboardPage() {
   const [cfgNotes, setCfgNotes] = useState("");
 
   const isStaff = user && (user.role === "ADMIN" || user.role === "MODERATOR");
+  const isAdmin = user?.role === "ADMIN";
 
   const loadTab = useCallback(async () => {
     if (!isStaff) return;
     setLoading(true);
     try {
       if (tab === "analytics") {
-        const res = await apiRequest<{ analytics: Record<string, any> }>("/api/admin/analytics");
+        const res = await apiRequest<{ analytics: AdminAnalytics }>("/api/admin/analytics");
         setAnalytics(res.analytics);
       } else if (tab === "users") {
-        const res = await apiRequest<{ users: any[] }>(
+        const res = await apiRequest<{ users: AdminUserRow[] }>(
           `/api/admin/users?search=${encodeURIComponent(userSearch)}`
         );
         setUsers(res.users);
       } else if (tab === "replays") {
-        const res = await apiRequest<{ replays: any[] }>(
+        const res = await apiRequest<{ replays: AdminReplayRow[] }>(
           `/api/admin/replays?flaggedOnly=${flaggedOnly}`
         );
         setReplays(res.replays);
       } else if (tab === "economy") {
-        const res = await apiRequest<{ transactions: any[] }>("/api/admin/transactions");
+        const res = await apiRequest<{ transactions: AdminTxRow[] }>("/api/admin/transactions");
         setTransactions(res.transactions);
-      } else if (tab === "cosmetics") {
-        const res = await apiRequest<{ items: any[] }>("/api/admin/cosmetics");
+      } else if (tab === "cosmetics" && isAdmin) {
+        const res = await apiRequest<{ items: AdminCosmeticRow[] }>("/api/admin/cosmetics");
         setCosmetics(res.items);
       } else if (tab === "content") {
         const [dc, ms, ac] = await Promise.all([
-          apiRequest<{ challenges: any[] }>("/api/admin/daily-challenges"),
-          user?.role === "ADMIN" ? apiRequest<{ missions: any[] }>("/api/admin/missions") : Promise.resolve({ missions: [] }),
-          user?.role === "ADMIN" ? apiRequest<{ achievements: any[] }>("/api/admin/achievements") : Promise.resolve({ achievements: [] }),
+          apiRequest<{ challenges: AdminDailyChallengeRow[] }>("/api/admin/daily-challenges"),
+          isAdmin ? apiRequest<{ missions: AdminMissionRow[] }>("/api/admin/missions") : Promise.resolve({ missions: [] }),
+          isAdmin ? apiRequest<{ achievements: AdminAchievementRow[] }>("/api/admin/achievements") : Promise.resolve({ achievements: [] }),
         ]);
         setChallenges(dc.challenges);
         setMissions(ms.missions);
         setAchievements(ac.achievements);
-      } else if (tab === "configs") {
-        const res = await apiRequest<{ configurations: any[] }>("/api/admin/configurations");
+      } else if (tab === "configs" && isAdmin) {
+        const res = await apiRequest<{ configurations: AdminConfigRow[] }>("/api/admin/configurations");
         setConfigs(res.configurations);
       } else if (tab === "audit") {
-        const res = await apiRequest<{ logs: any[] }>("/api/admin/audit-logs");
+        const res = await apiRequest<{ logs: AdminAuditLogRow[] }>("/api/admin/audit-logs");
         setAuditLogs(res.logs);
       }
     } catch (err) {
@@ -120,7 +227,7 @@ export function AdminDashboardPage() {
     } finally {
       setLoading(false);
     }
-  }, [isStaff, tab, userSearch, flaggedOnly, user?.role, pushToast]);
+  }, [isStaff, isAdmin, tab, userSearch, flaggedOnly, pushToast]);
 
   useEffect(() => {
     void loadTab();
@@ -187,7 +294,7 @@ export function AdminDashboardPage() {
     }
   };
 
-  const toggleCosmeticAvailability = async (item: any) => {
+  const toggleCosmeticAvailability = async (item: AdminCosmeticRow) => {
     try {
       await apiRequest("/api/admin/cosmetics", {
         method: "POST",
@@ -209,7 +316,7 @@ export function AdminDashboardPage() {
     }
   };
 
-  const updateCosmeticPrice = async (item: any) => {
+  const updateCosmeticPrice = async (item: AdminCosmeticRow) => {
     const raw = window.prompt(`New price in Coins for ${item.name}:`, String(item.price));
     if (raw === null) return;
     const price = Number(raw);
@@ -311,16 +418,18 @@ export function AdminDashboardPage() {
         <div className="flex flex-wrap gap-1.5">
           {(
             [
-              ["analytics", "Analytics"],
-              ["users", "Players"],
-              ["replays", "Replays & Anti-Cheat"],
-              ["economy", "Transactions"],
-              ["cosmetics", "Cosmetics"],
-              ["content", "Daily / Quests"],
-              ["configs", "Difficulty Versions"],
-              ["audit", "Audit Logs"],
+              ["analytics", "Analytics", false],
+              ["users", "Players", false],
+              ["replays", "Replays & Anti-Cheat", false],
+              ["economy", "Transactions", false],
+              ["cosmetics", "Cosmetics", true],
+              ["content", "Daily / Quests", false],
+              ["configs", "Difficulty Versions", true],
+              ["audit", "Audit Logs", false],
             ] as const
-          ).map(([id, label]) => (
+          )
+            .filter(([, , adminOnly]) => !adminOnly || isAdmin)
+            .map(([id, label]) => (
             <button
               key={id}
               type="button"
@@ -362,7 +471,7 @@ export function AdminDashboardPage() {
                   <h2 className="font-arcade-title text-xs text-[#38a3f1]">7-DAY MODE ACTIVITY</h2>
                   {analytics.modeBreakdown7d?.length ? (
                     <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
-                      {analytics.modeBreakdown7d.map((m: any) => (
+                      {analytics.modeBreakdown7d.map((m) => (
                         <div key={m.modeSlug} className="pixel-panel-inset p-3">
                           <div className="font-bold uppercase">{m.modeSlug}</div>
                           <div>Runs: {m.games}</div>
@@ -628,14 +737,16 @@ export function AdminDashboardPage() {
             {/* DAILY CHALLENGES, MISSIONS & ACHIEVEMENTS */}
             {tab === "content" && (
               <div className="space-y-4">
-                <form onSubmit={saveDailyChallenge} className="pixel-panel p-4 grid grid-cols-1 sm:grid-cols-5 gap-2.5 text-xs">
-                  <h2 className="sm:col-span-5 font-arcade-title text-xs text-[#f5b935]">CONFIGURE DAILY CHALLENGE</h2>
-                  <input type="date" value={dailyForm.challengeDate} onChange={(e) => setDailyForm({ ...dailyForm, challengeDate: e.target.value })} className="pixel-input text-xs" />
-                  <input type="number" placeholder="Target Score" value={dailyForm.targetScore} onChange={(e) => setDailyForm({ ...dailyForm, targetScore: Number(e.target.value) })} className="pixel-input text-xs" />
-                  <input type="number" placeholder="Reward Coins" value={dailyForm.rewardCoins} onChange={(e) => setDailyForm({ ...dailyForm, rewardCoins: Number(e.target.value) })} className="pixel-input text-xs" />
-                  <input placeholder="Scene Slug" value={dailyForm.sceneSlug} onChange={(e) => setDailyForm({ ...dailyForm, sceneSlug: e.target.value })} className="pixel-input text-xs" />
-                  <button type="submit" className="pixel-btn pixel-btn-green text-xs">Save Challenge</button>
-                </form>
+                {isAdmin && (
+                  <form onSubmit={saveDailyChallenge} className="pixel-panel p-4 grid grid-cols-1 sm:grid-cols-5 gap-2.5 text-xs">
+                    <h2 className="sm:col-span-5 font-arcade-title text-xs text-[#f5b935]">CONFIGURE DAILY CHALLENGE</h2>
+                    <input type="date" value={dailyForm.challengeDate} onChange={(e) => setDailyForm({ ...dailyForm, challengeDate: e.target.value })} className="pixel-input text-xs" />
+                    <input type="number" placeholder="Target Score" value={dailyForm.targetScore} onChange={(e) => setDailyForm({ ...dailyForm, targetScore: Number(e.target.value) })} className="pixel-input text-xs" />
+                    <input type="number" placeholder="Reward Coins" value={dailyForm.rewardCoins} onChange={(e) => setDailyForm({ ...dailyForm, rewardCoins: Number(e.target.value) })} className="pixel-input text-xs" />
+                    <input placeholder="Scene Slug" value={dailyForm.sceneSlug} onChange={(e) => setDailyForm({ ...dailyForm, sceneSlug: e.target.value })} className="pixel-input text-xs" />
+                    <button type="submit" className="pixel-btn pixel-btn-green text-xs">Save Challenge</button>
+                  </form>
+                )}
 
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 text-xs">
                   <div className="pixel-panel p-4 space-y-2">

@@ -105,6 +105,15 @@ function ProfileContent({
   const [showCosmetics, setShowCosmetics] = useState(profile.privateInfo?.privacy.showCosmetics ?? true);
   const [saving, setSaving] = useState(false);
 
+  useEffect(() => {
+    setDisplayName(profile.displayName);
+    setBio(profile.bio ?? "");
+    setTitle(profile.title ?? "");
+    setIsPublic(profile.privateInfo?.privacy.isPublic ?? true);
+    setShowStats(profile.privateInfo?.privacy.showStats ?? true);
+    setShowCosmetics(profile.privateInfo?.privacy.showCosmetics ?? true);
+  }, [profile]);
+
   if (profile.isPrivate) {
     return (
       <div className="pixel-panel max-w-lg mx-auto p-6 text-center space-y-3">
@@ -393,6 +402,7 @@ function ProfileContent({
 export function PlayerProfilePage() {
   const { user } = useApp();
   const [profile, setProfile] = useState<FullProfile | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   const userId = user?.id ?? null;
@@ -403,9 +413,12 @@ export function PlayerProfilePage() {
       return;
     }
     setLoading(true);
+    setError(null);
     try {
       const res = await apiRequest<{ profile: FullProfile }>("/api/users/me/profile");
       setProfile(res.profile);
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : "Failed to load player profile.");
     } finally {
       setLoading(false);
     }
@@ -429,8 +442,16 @@ export function PlayerProfilePage() {
 
   return (
     <Layout>
-      {loading || !profile ? (
+      {loading ? (
         <LoadingScreen label="LOADING PILOT DOSSIER..." />
+      ) : error || !profile ? (
+        <div className="pixel-panel max-w-md mx-auto p-6 text-center space-y-3">
+          <h1 className="font-arcade-title text-base text-[#e84545]">PROFILE UNAVAILABLE</h1>
+          <p className="text-xs text-[#b8c2dc]">{error || "Could not load your profile right now."}</p>
+          <button type="button" onClick={() => void load()} className="pixel-btn pixel-btn-primary text-xs">
+            Retry
+          </button>
+        </div>
       ) : (
         <ProfileContent profile={profile} isOwner={true} onSaved={() => void load()} />
       )}

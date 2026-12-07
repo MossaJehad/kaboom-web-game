@@ -26,10 +26,23 @@ function readCookie(name: string): string | null {
 }
 
 export function getCsrfToken(): string | null {
-  return inMemoryCsrfToken || readCookie("skyhop_csrf");
+  return readCookie("skyhop_csrf") || inMemoryCsrfToken;
 }
 
 const API_BASE = (import.meta.env.VITE_API_URL as string | undefined) || "";
+
+function resolveApiUrl(path: string): string {
+  if (path.startsWith("http")) return path;
+  if (!API_BASE || typeof window === "undefined") return path;
+  const isLocalHost =
+    window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
+  const apiIsLocal = /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(API_BASE);
+  // Use same-origin relative URL behind Vite dev proxy, and never send production traffic to localhost
+  if (window.location.port !== "" || (!isLocalHost && apiIsLocal)) {
+    return path;
+  }
+  return `${API_BASE.replace(/\/+$/, "")}${path}`;
+}
 
 export async function apiRequest<T>(
   path: string,
@@ -55,8 +68,7 @@ export async function apiRequest<T>(
 
   let response: Response;
   try {
-    // Use same-origin relative URL when served behind Vite proxy or same domain
-    const url = path.startsWith("http") ? path : `${API_BASE && window.location.port === "" ? API_BASE : ""}${path}`;
+    const url = resolveApiUrl(path);
     response = await fetch(url, {
       method,
       headers,
