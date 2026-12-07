@@ -16,16 +16,37 @@ import {
   requireAuth,
   setAuthCookies,
 } from "../plugins/auth.js";
-import { getDevOutbox, sendMail } from "../services/mailer.js";
+import {
+  buildPasswordResetEmail,
+  buildVerificationEmail,
+  getActiveMailProvider,
+  getDevOutbox,
+  sendMail,
+  type SendMailResult,
+} from "../services/mailer.js";
 import { buildAuthUserDTO } from "../services/user.service.js";
 import {
+  generateOtpCode,
   generateSecureToken,
+  hashOtpCode,
   hashPassword,
   hashToken,
+  safeEqualHex,
   verifyPassword,
 } from "../utils/crypto.js";
 import { INTERACTIVE_TX_OPTIONS, isPrismaErrorCode } from "../utils/db.js";
-import { badRequest, conflict, forbidden, unauthorized } from "../utils/errors.js";
+import {
+  badRequest,
+  conflict,
+  forbidden,
+  tooManyRequests,
+  unauthorized,
+} from "../utils/errors.js";
+
+const OTP_TTL_MINUTES = 15;
+const OTP_TTL_MS = OTP_TTL_MINUTES * 60 * 1000;
+const OTP_MAX_ATTEMPTS = 5;
+const RESEND_COOLDOWN_MS = 60 * 1000;
 
 async function createSessionForUser(
   userId: string,
@@ -52,6 +73,12 @@ async function createSessionForUser(
 }
 
 export async function authRoutes(fastify: FastifyInstance): Promise<void> {
+  const envAtBoot = getEnv();
+  const isTest = envAtBoot.NODE_ENV === "test";
+
+  const otpVerifyRateLimit = isTest ? false : { max: 15, timeWindow: "15 minutes" };
+  const otpSendRateLimit = isTest ? false : { max: 5, timeWindow: "15 minutes" };
+
   // Register
   fastify.post("/api/auth/register", async (request, reply) => {
     const body = registerSchema.parse(request.body);
@@ -79,7 +106,8 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
     });
 
     const verifyRawToken = generateSecureToken(32);
-    const verifyExpires = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    const otpCode = generateOtpCode();
+    const verifyExpires = new Date(Date.now() + OTP_TTL_MS);
 
     // Safe guest migration: migrate user preferences & record local practice best separately
     // without EVER granting unverified competitive scores, rankings, or currency!
@@ -131,12 +159,15 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
                 : {},
             },
             equippedCosmetics: { create: {} },
-            emailTokens: {
-              create: {
-                tokenHash: hashToken(verifyRawToken),
-                expiresAt: verifyExpires,
-              },
-            },
+          },
+        });
+
+        await tx.emailVerificationToken.create({
+          data: {
+            userId: created.id,
+            tokenHash: hashToken(verifyRawToken),
+            codeHash: hashOtpCode("verify", created.id, otpCode),
+            expiresAt: verifyExpires,
           },
         });
 
@@ -174,13 +205,26 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
 
     const env = getEnv();
     const verifyUrl = `${env.APP_URL}/verify-email?token=${encodeURIComponent(verifyRawToken)}`;
+    const template = buildVerificationEmail({
+      username: user.username,
+      otpCode,
+      verifyUrl,
+      expiresMinutes: OTP_TTL_MINUTES,
+    });
+
+    let mailResult: SendMailResult = {
+      delivered: false,
+      provider: getActiveMailProvider(),
+    };
     try {
-      await sendMail({
+      mailResult = await sendMail({
         to: user.email,
-        subject: "Verify your SKYHOP Arcade account",
-        text: `Welcome to SKYHOP, ${user.username}! Verify your email here: ${verifyUrl}`,
-        html: `<p>Welcome to <strong>SKYHOP Arcade</strong>, ${user.username}!</p><p><a href="${verifyUrl}">Verify your email address</a></p>`,
+        subject: template.subject,
+        text: template.text,
+        html: template.html,
         token: verifyRawToken,
+        otpCode,
+        idempotencyKey: `verify-register:${user.id}`,
         kind: "VERIFY_EMAIL",
       });
     } catch (mailErr) {
@@ -198,7 +242,11 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
       user: dto,
       csrfToken: session.csrfToken,
       verificationRequired: true,
-      ...(env.NODE_ENV !== "production" ? { devVerificationToken: verifyRawToken } : {}),
+      emailSent: mailResult.delivered,
+      emailProviderConfigured: mailResult.provider !== "unconfigured",
+      ...(env.NODE_ENV !== "production"
+        ? { devVerificationToken: verifyRawToken, devVerificationCode: otpCode }
+        : {}),
     });
   });
 
@@ -272,139 +320,380 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
     });
   });
 
-  // Verify Email
-  fastify.post("/api/auth/verify-email", async (request, reply) => {
-    const body = verifyEmailSchema.parse(request.body);
-    const tokenHash = hashToken(body.token);
+  // Verify Email (supports 6-digit OTP code OR magic link token)
+  fastify.post(
+    "/api/auth/verify-email",
+    { config: { rateLimit: otpVerifyRateLimit } },
+    async (request, reply) => {
+      const body = verifyEmailSchema.parse(request.body);
+      const now = new Date();
 
-    const record = await prisma.emailVerificationToken.findUnique({
-      where: { tokenHash },
-      include: { user: true },
-    });
+      if ("token" in body) {
+        const tokenHash = hashToken(body.token);
+        const record = await prisma.emailVerificationToken.findUnique({
+          where: { tokenHash },
+        });
 
-    if (!record || record.usedAt || record.expiresAt.getTime() < Date.now()) {
-      throw badRequest("Invalid or expired email verification token.", "INVALID_TOKEN");
-    }
+        if (!record || record.usedAt || record.expiresAt.getTime() < now.getTime()) {
+          throw badRequest("Invalid or expired email verification token.", "INVALID_TOKEN");
+        }
 
-    await prisma.$transaction([
-      prisma.emailVerificationToken.update({
-        where: { id: record.id },
-        data: { usedAt: new Date() },
-      }),
-      prisma.user.update({
-        where: { id: record.userId },
-        data: { emailVerifiedAt: new Date() },
-      }),
-    ]);
+        const claimed = await prisma.$transaction(async (tx) => {
+          const updated = await tx.emailVerificationToken.updateMany({
+            where: { id: record.id, usedAt: null },
+            data: { usedAt: now },
+          });
+          if (updated.count === 0) return false;
 
-    return reply.send({ ok: true, emailVerified: true });
-  });
+          await tx.user.update({
+            where: { id: record.userId },
+            data: { emailVerifiedAt: now },
+          });
+          return true;
+        }, INTERACTIVE_TX_OPTIONS);
 
-  // Resend Verification Email
-  fastify.post("/api/auth/resend-verification", async (request, reply) => {
-    const auth = requireAuth(request);
-    if (auth.user.emailVerifiedAt) {
-      return reply.send({ ok: true, alreadyVerified: true });
-    }
+        if (!claimed) {
+          throw badRequest("Invalid or expired email verification token.", "INVALID_TOKEN");
+        }
 
-    const rawToken = generateSecureToken(32);
-    await prisma.emailVerificationToken.create({
-      data: {
-        userId: auth.user.id,
-        tokenHash: hashToken(rawToken),
-        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
-      },
-    });
+        return reply.send({ ok: true, emailVerified: true });
+      }
 
-    const env = getEnv();
-    const verifyUrl = `${env.APP_URL}/verify-email?token=${encodeURIComponent(rawToken)}`;
-    await sendMail({
-      to: auth.user.email,
-      subject: "Verify your SKYHOP Arcade account",
-      text: `Verify your SKYHOP account here: ${verifyUrl}`,
-      html: `<p><a href="${verifyUrl}">Verify your email address</a></p>`,
-      token: rawToken,
-      kind: "VERIFY_EMAIL",
-    });
+      // 6-digit OTP verification flow
+      let targetUserId = request.auth?.user.id ?? null;
+      if (!targetUserId) {
+        if (!body.email) {
+          throw badRequest(
+            "Please sign in or provide your email address to verify with a 6-digit code.",
+            "EMAIL_REQUIRED"
+          );
+        }
+        const userByEmail = await prisma.user.findUnique({
+          where: { emailLower: body.email.toLowerCase() },
+          select: { id: true, deletedAt: true },
+        });
+        if (!userByEmail || userByEmail.deletedAt) {
+          throw badRequest("Invalid or expired verification code.", "INVALID_OTP");
+        }
+        targetUserId = userByEmail.id;
+      }
 
-    return reply.send({
-      ok: true,
-      ...(env.NODE_ENV !== "production" ? { devVerificationToken: rawToken } : {}),
-    });
-  });
-
-  // Forgot Password
-  fastify.post("/api/auth/forgot-password", async (request, reply) => {
-    const body = forgotPasswordSchema.parse(request.body);
-    const user = await prisma.user.findUnique({
-      where: { emailLower: body.email.toLowerCase() },
-    });
-
-    const env = getEnv();
-    let devResetToken: string | undefined;
-
-    if (user && !user.deletedAt) {
-      const rawToken = generateSecureToken(32);
-      devResetToken = rawToken;
-      await prisma.passwordResetToken.create({
-        data: {
-          userId: user.id,
-          tokenHash: hashToken(rawToken),
-          expiresAt: new Date(Date.now() + 60 * 60 * 1000), // 1 hour
+      const record = await prisma.emailVerificationToken.findFirst({
+        where: {
+          userId: targetUserId,
+          usedAt: null,
         },
+        orderBy: { createdAt: "desc" },
       });
 
-      const resetUrl = `${env.APP_URL}/reset-password?token=${encodeURIComponent(rawToken)}`;
-      await sendMail({
-        to: user.email,
-        subject: "Reset your SKYHOP Arcade password",
-        text: `Reset your password here (valid for 1 hour): ${resetUrl}`,
-        html: `<p>Click below to reset your password (expires in 1 hour):</p><p><a href="${resetUrl}">Reset Password</a></p>`,
+      if (!record || !record.codeHash || record.expiresAt.getTime() < now.getTime()) {
+        throw badRequest("Invalid or expired verification code. Request a new code.", "INVALID_OTP");
+      }
+
+      if (record.attempts >= OTP_MAX_ATTEMPTS) {
+        throw tooManyRequests(
+          "Too many incorrect attempts. Please request a new verification code.",
+          "OTP_MAX_ATTEMPTS"
+        );
+      }
+
+      const candidateHash = hashOtpCode("verify", targetUserId, body.code);
+      if (!safeEqualHex(candidateHash, record.codeHash)) {
+        const nextAttempts = record.attempts + 1;
+        await prisma.emailVerificationToken.update({
+          where: { id: record.id },
+          data: {
+            attempts: { increment: 1 },
+            ...(nextAttempts >= OTP_MAX_ATTEMPTS ? { usedAt: now } : {}),
+          },
+        });
+        if (nextAttempts >= OTP_MAX_ATTEMPTS) {
+          throw tooManyRequests(
+            "Too many incorrect attempts. Please request a new verification code.",
+            "OTP_MAX_ATTEMPTS"
+          );
+        }
+        const remaining = OTP_MAX_ATTEMPTS - nextAttempts;
+        throw badRequest(
+          `Incorrect verification code (${remaining} attempt${remaining === 1 ? "" : "s"} remaining).`,
+          "INVALID_OTP"
+        );
+      }
+
+      const claimed = await prisma.$transaction(async (tx) => {
+        const updated = await tx.emailVerificationToken.updateMany({
+          where: { id: record.id, usedAt: null },
+          data: { usedAt: now },
+        });
+        if (updated.count === 0) return false;
+
+        await tx.user.update({
+          where: { id: record.userId },
+          data: { emailVerifiedAt: now },
+        });
+        return true;
+      }, INTERACTIVE_TX_OPTIONS);
+
+      if (!claimed) {
+        throw badRequest("Verification code has already been used.", "INVALID_OTP");
+      }
+
+      return reply.send({ ok: true, emailVerified: true });
+    }
+  );
+
+  // Resend Verification OTP & Link
+  fastify.post(
+    "/api/auth/resend-verification",
+    { config: { rateLimit: otpSendRateLimit } },
+    async (request, reply) => {
+      const auth = requireAuth(request);
+      if (auth.user.emailVerifiedAt) {
+        return reply.send({ ok: true, alreadyVerified: true });
+      }
+
+      const env = getEnv();
+      const now = new Date();
+
+      if (env.NODE_ENV !== "test") {
+        const latest = await prisma.emailVerificationToken.findFirst({
+          where: { userId: auth.user.id },
+          orderBy: { createdAt: "desc" },
+          select: { createdAt: true },
+        });
+        if (latest) {
+          const elapsedMs = now.getTime() - latest.createdAt.getTime();
+          if (elapsedMs < RESEND_COOLDOWN_MS) {
+            const waitSec = Math.ceil((RESEND_COOLDOWN_MS - elapsedMs) / 1000);
+            throw tooManyRequests(
+              `Please wait ${waitSec}s before requesting another verification code.`,
+              "RESEND_COOLDOWN"
+            );
+          }
+        }
+      }
+
+      const rawToken = generateSecureToken(32);
+      const otpCode = generateOtpCode();
+      const expiresAt = new Date(now.getTime() + OTP_TTL_MS);
+
+      const createdRecord = await prisma.$transaction(async (tx) => {
+        await tx.emailVerificationToken.updateMany({
+          where: { userId: auth.user.id, usedAt: null },
+          data: { usedAt: now },
+        });
+        return tx.emailVerificationToken.create({
+          data: {
+            userId: auth.user.id,
+            tokenHash: hashToken(rawToken),
+            codeHash: hashOtpCode("verify", auth.user.id, otpCode),
+            expiresAt,
+          },
+        });
+      }, INTERACTIVE_TX_OPTIONS);
+
+      const verifyUrl = `${env.APP_URL}/verify-email?token=${encodeURIComponent(rawToken)}`;
+      const template = buildVerificationEmail({
+        username: auth.user.username,
+        otpCode,
+        verifyUrl,
+        expiresMinutes: OTP_TTL_MINUTES,
+      });
+
+      const mailResult = await sendMail({
+        to: auth.user.email,
+        subject: template.subject,
+        text: template.text,
+        html: template.html,
         token: rawToken,
-        kind: "PASSWORD_RESET",
+        otpCode,
+        idempotencyKey: `verify-resend:${createdRecord.id}`,
+        kind: "VERIFY_EMAIL",
+      });
+
+      return reply.send({
+        ok: true,
+        emailSent: mailResult.delivered,
+        emailProviderConfigured: mailResult.provider !== "unconfigured",
+        cooldownSeconds: Math.round(RESEND_COOLDOWN_MS / 1000),
+        ...(env.NODE_ENV !== "production"
+          ? { devVerificationToken: rawToken, devVerificationCode: otpCode }
+          : {}),
       });
     }
+  );
 
-    // Always return identical success message to prevent email enumeration
-    return reply.send({
-      ok: true,
-      message: "If an account with that email exists, a password reset link has been sent.",
-      ...(env.NODE_ENV !== "production" && devResetToken ? { devResetToken } : {}),
-    });
-  });
+  // Forgot Password (sends 6-digit reset OTP + reset link)
+  fastify.post(
+    "/api/auth/forgot-password",
+    { config: { rateLimit: otpSendRateLimit } },
+    async (request, reply) => {
+      const body = forgotPasswordSchema.parse(request.body);
+      const user = await prisma.user.findUnique({
+        where: { emailLower: body.email.toLowerCase() },
+      });
 
-  // Reset Password
-  fastify.post("/api/auth/reset-password", async (request, reply) => {
-    const body = resetPasswordSchema.parse(request.body);
-    const tokenHash = hashToken(body.token);
+      const env = getEnv();
+      const emailProviderConfigured = getActiveMailProvider() !== "unconfigured";
+      let devResetToken: string | undefined;
+      let devResetCode: string | undefined;
 
-    const record = await prisma.passwordResetToken.findUnique({
-      where: { tokenHash },
-    });
+      if (user && !user.deletedAt) {
+        const now = new Date();
+        const rawToken = generateSecureToken(32);
+        const otpCode = generateOtpCode();
+        devResetToken = rawToken;
+        devResetCode = otpCode;
 
-    if (!record || record.usedAt || record.expiresAt.getTime() < Date.now()) {
-      throw badRequest("Invalid or expired password reset token.", "INVALID_TOKEN");
+        const resetRecord = await prisma.$transaction(async (tx) => {
+          await tx.passwordResetToken.updateMany({
+            where: { userId: user.id, usedAt: null },
+            data: { usedAt: now },
+          });
+          return tx.passwordResetToken.create({
+            data: {
+              userId: user.id,
+              tokenHash: hashToken(rawToken),
+              codeHash: hashOtpCode("reset", user.id, otpCode),
+              expiresAt: new Date(now.getTime() + OTP_TTL_MS),
+            },
+          });
+        }, INTERACTIVE_TX_OPTIONS);
+
+        const resetUrl = `${env.APP_URL}/reset-password?token=${encodeURIComponent(rawToken)}`;
+        const template = buildPasswordResetEmail({
+          username: user.username,
+          otpCode,
+          resetUrl,
+          expiresMinutes: OTP_TTL_MINUTES,
+        });
+
+        try {
+          await sendMail({
+            to: user.email,
+            subject: template.subject,
+            text: template.text,
+            html: template.html,
+            token: rawToken,
+            otpCode,
+            idempotencyKey: `password-reset:${resetRecord.id}`,
+            kind: "PASSWORD_RESET",
+          });
+        } catch (mailErr) {
+          request.log.error(mailErr);
+          if (env.NODE_ENV !== "test") {
+            console.error("Failed to send password reset email:", mailErr);
+          }
+        }
+      }
+
+      // Always return identical success message to prevent email enumeration
+      return reply.send({
+        ok: true,
+        emailProviderConfigured,
+        message: "If an account with that email exists, a 6-digit reset code and link have been sent.",
+        ...(env.NODE_ENV !== "production" && devResetToken
+          ? { devResetToken, devResetCode }
+          : {}),
+      });
     }
+  );
 
-    const newHash = hashPassword(body.newPassword);
-    await prisma.$transaction([
-      prisma.passwordResetToken.update({
-        where: { id: record.id },
-        data: { usedAt: new Date() },
-      }),
-      prisma.user.update({
-        where: { id: record.userId },
-        data: { passwordHash: newHash },
-      }),
-      // Revoke all active sessions on password reset
-      prisma.authSession.updateMany({
-        where: { userId: record.userId, revokedAt: null },
-        data: { revokedAt: new Date() },
-      }),
-    ]);
+  // Reset Password (supports 6-digit OTP + email OR magic link token)
+  fastify.post(
+    "/api/auth/reset-password",
+    { config: { rateLimit: otpVerifyRateLimit } },
+    async (request, reply) => {
+      const body = resetPasswordSchema.parse(request.body);
+      const now = new Date();
 
-    return reply.send({ ok: true });
-  });
+      let record: { id: string; userId: string } | null = null;
+
+      if ("token" in body) {
+        const tokenHash = hashToken(body.token);
+        const found = await prisma.passwordResetToken.findUnique({
+          where: { tokenHash },
+        });
+        if (!found || found.usedAt || found.expiresAt.getTime() < now.getTime()) {
+          throw badRequest("Invalid or expired password reset token.", "INVALID_TOKEN");
+        }
+        record = { id: found.id, userId: found.userId };
+      } else {
+        const userByEmail = await prisma.user.findUnique({
+          where: { emailLower: body.email.toLowerCase() },
+          select: { id: true, deletedAt: true },
+        });
+        if (!userByEmail || userByEmail.deletedAt) {
+          throw badRequest("Invalid or expired password reset code.", "INVALID_OTP");
+        }
+
+        const found = await prisma.passwordResetToken.findFirst({
+          where: { userId: userByEmail.id, usedAt: null },
+          orderBy: { createdAt: "desc" },
+        });
+        if (!found || !found.codeHash || found.expiresAt.getTime() < now.getTime()) {
+          throw badRequest("Invalid or expired password reset code.", "INVALID_OTP");
+        }
+        if (found.attempts >= OTP_MAX_ATTEMPTS) {
+          throw tooManyRequests(
+            "Too many incorrect attempts. Please request a new reset code.",
+            "OTP_MAX_ATTEMPTS"
+          );
+        }
+
+        const candidateHash = hashOtpCode("reset", userByEmail.id, body.code);
+        if (!safeEqualHex(candidateHash, found.codeHash)) {
+          const nextAttempts = found.attempts + 1;
+          await prisma.passwordResetToken.update({
+            where: { id: found.id },
+            data: {
+              attempts: { increment: 1 },
+              ...(nextAttempts >= OTP_MAX_ATTEMPTS ? { usedAt: now } : {}),
+            },
+          });
+          if (nextAttempts >= OTP_MAX_ATTEMPTS) {
+            throw tooManyRequests(
+              "Too many incorrect attempts. Please request a new reset code.",
+              "OTP_MAX_ATTEMPTS"
+            );
+          }
+          const remaining = OTP_MAX_ATTEMPTS - nextAttempts;
+          throw badRequest(
+            `Incorrect reset code (${remaining} attempt${remaining === 1 ? "" : "s"} remaining).`,
+            "INVALID_OTP"
+          );
+        }
+
+        record = { id: found.id, userId: found.userId };
+      }
+
+      const newHash = hashPassword(body.newPassword);
+      const claimed = await prisma.$transaction(async (tx) => {
+        const updated = await tx.passwordResetToken.updateMany({
+          where: { id: record.id, usedAt: null },
+          data: { usedAt: now },
+        });
+        if (updated.count === 0) return false;
+
+        await tx.user.update({
+          where: { id: record.userId },
+          data: { passwordHash: newHash },
+        });
+        // Revoke all active sessions on password reset
+        await tx.authSession.updateMany({
+          where: { userId: record.userId, revokedAt: null },
+          data: { revokedAt: now },
+        });
+        return true;
+      }, INTERACTIVE_TX_OPTIONS);
+
+      if (!claimed) {
+        throw badRequest("Invalid or expired password reset token.", "INVALID_TOKEN");
+      }
+
+      return reply.send({ ok: true });
+    }
+  );
 
   // Change Password (Authenticated)
   fastify.post("/api/auth/change-password", async (request, reply) => {

@@ -44,18 +44,37 @@ export const loginSchema = z.object({
   password: z.string().min(1, "Password is required").max(128),
 });
 
-export const verifyEmailSchema = z.object({
-  token: z.string().trim().min(10, "Verification token is required"),
-});
+export const otpCodeSchema = z
+  .string()
+  .trim()
+  .transform((v) => v.replace(/\s+/g, ""))
+  .pipe(z.string().regex(/^\d{6}$/, "Verification code must be 6 digits"));
+
+export const verifyEmailSchema = z.union([
+  z.object({
+    token: z.string().trim().min(10, "Verification token is required"),
+  }),
+  z.object({
+    code: otpCodeSchema,
+    email: z.string().trim().email("Valid email address required").max(255).optional(),
+  }),
+]);
 
 export const forgotPasswordSchema = z.object({
   email: z.string().trim().email("Valid email required"),
 });
 
-export const resetPasswordSchema = z.object({
-  token: z.string().trim().min(10, "Reset token is required"),
-  newPassword: passwordSchema,
-});
+export const resetPasswordSchema = z.union([
+  z.object({
+    token: z.string().trim().min(10, "Reset token is required"),
+    newPassword: passwordSchema,
+  }),
+  z.object({
+    email: z.string().trim().email("Valid email address required").max(255),
+    code: otpCodeSchema,
+    newPassword: passwordSchema,
+  }),
+]);
 
 export const changePasswordSchema = z.object({
   currentPassword: z.string().min(1, "Current password is required"),
