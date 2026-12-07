@@ -21,6 +21,7 @@ import {
   buildVerificationEmail,
   getActiveMailProvider,
   getDevOutbox,
+  MailDeliveryError,
   sendMail,
   type SendMailResult,
 } from "../services/mailer.js";
@@ -114,9 +115,10 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
     const migratedSettings = body.guestMigration?.settings;
     const migratedLocalBest = body.guestMigration?.localClassicBest ?? 0;
 
+    let createdTokenId: string | null = null;
     let user;
     try {
-      user = await prisma.$transaction(async (tx) => {
+      const txResult = await prisma.$transaction(async (tx) => {
         const created = await tx.user.create({
           data: {
             email: body.email,
@@ -162,7 +164,7 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
           },
         });
 
-        await tx.emailVerificationToken.create({
+        const tokenRecord = await tx.emailVerificationToken.create({
           data: {
             userId: created.id,
             tokenHash: hashToken(verifyRawToken),
@@ -194,8 +196,10 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
           });
         }
 
-        return created;
+        return { created, tokenId: tokenRecord.id };
       }, INTERACTIVE_TX_OPTIONS);
+      user = txResult.created;
+      createdTokenId = txResult.tokenId;
     } catch (err) {
       if (isPrismaErrorCode(err, "P2002")) {
         throw conflict("An account with this email or username already exists.", "ACCOUNT_CONFLICT");
@@ -216,6 +220,7 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
       delivered: false,
       provider: getActiveMailProvider(),
     };
+    let emailError: string | undefined;
     try {
       mailResult = await sendMail({
         to: user.email,
@@ -229,6 +234,15 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
       });
     } catch (mailErr) {
       request.log.error(mailErr);
+      if (mailErr instanceof MailDeliveryError) {
+        emailError = mailErr.message;
+      } else {
+        emailError = "Could not send verification email right now. Please try resending shortly.";
+      }
+      // Remove unsent token so user isn't blocked by the 60s resend cooldown after a delivery failure
+      if (createdTokenId) {
+        await prisma.emailVerificationToken.deleteMany({ where: { id: createdTokenId } }).catch(() => {});
+      }
       if (env.NODE_ENV !== "test") {
         console.error("Failed to send welcome verification email:", mailErr);
       }
@@ -237,6 +251,10 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
     const session = await createSessionForUser(user.id, request.headers["user-agent"], request.ip);
     setAuthCookies(reply, session.rawToken, session.csrfToken, session.expiresAt);
     const dto = await buildAuthUserDTO(user.id);
+    const resendCooldownSeconds =
+      mailResult.delivered && env.NODE_ENV !== "test"
+        ? Math.round(RESEND_COOLDOWN_MS / 1000)
+        : 0;
 
     return reply.status(201).send({
       user: dto,
@@ -244,6 +262,8 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
       verificationRequired: true,
       emailSent: mailResult.delivered,
       emailProviderConfigured: mailResult.provider !== "unconfigured",
+      resendCooldownSeconds,
+      ...(emailError ? { emailError } : {}),
       ...(env.NODE_ENV !== "production"
         ? { devVerificationToken: verifyRawToken, devVerificationCode: otpCode }
         : {}),
@@ -442,6 +462,42 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
     }
   );
 
+  // Verification cooldown & email provider readiness status
+  fastify.get("/api/auth/verification-status", async (request, reply) => {
+    const auth = requireAuth(request);
+    const env = getEnv();
+    const emailProviderConfigured = getActiveMailProvider() !== "unconfigured";
+
+    if (auth.user.emailVerifiedAt) {
+      return reply.send({
+        emailVerified: true,
+        emailProviderConfigured,
+        resendCooldownSeconds: 0,
+      });
+    }
+
+    let resendCooldownSeconds = 0;
+    if (env.NODE_ENV !== "test" && emailProviderConfigured) {
+      const latest = await prisma.emailVerificationToken.findFirst({
+        where: { userId: auth.user.id },
+        orderBy: { createdAt: "desc" },
+        select: { createdAt: true },
+      });
+      if (latest) {
+        const elapsedMs = Date.now() - latest.createdAt.getTime();
+        if (elapsedMs < RESEND_COOLDOWN_MS) {
+          resendCooldownSeconds = Math.ceil((RESEND_COOLDOWN_MS - elapsedMs) / 1000);
+        }
+      }
+    }
+
+    return reply.send({
+      emailVerified: false,
+      emailProviderConfigured,
+      resendCooldownSeconds,
+    });
+  });
+
   // Resend Verification OTP & Link
   fastify.post(
     "/api/auth/resend-verification",
@@ -465,9 +521,11 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
           const elapsedMs = now.getTime() - latest.createdAt.getTime();
           if (elapsedMs < RESEND_COOLDOWN_MS) {
             const waitSec = Math.ceil((RESEND_COOLDOWN_MS - elapsedMs) / 1000);
+            reply.header("Retry-After", String(waitSec));
             throw tooManyRequests(
               `Please wait ${waitSec}s before requesting another verification code.`,
-              "RESEND_COOLDOWN"
+              "RESEND_COOLDOWN",
+              { retryAfterSeconds: waitSec }
             );
           }
         }
@@ -500,22 +558,29 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
         expiresMinutes: OTP_TTL_MINUTES,
       });
 
-      const mailResult = await sendMail({
-        to: auth.user.email,
-        subject: template.subject,
-        text: template.text,
-        html: template.html,
-        token: rawToken,
-        otpCode,
-        idempotencyKey: `verify-resend:${createdRecord.id}`,
-        kind: "VERIFY_EMAIL",
-      });
+      let mailResult: SendMailResult;
+      try {
+        mailResult = await sendMail({
+          to: auth.user.email,
+          subject: template.subject,
+          text: template.text,
+          html: template.html,
+          token: rawToken,
+          otpCode,
+          idempotencyKey: `verify-resend:${createdRecord.id}`,
+          kind: "VERIFY_EMAIL",
+        });
+      } catch (mailErr) {
+        // Roll back unsent token so a failed delivery does not trigger a 60s resend cooldown
+        await prisma.emailVerificationToken.deleteMany({ where: { id: createdRecord.id } }).catch(() => {});
+        throw mailErr;
+      }
 
       return reply.send({
         ok: true,
         emailSent: mailResult.delivered,
         emailProviderConfigured: mailResult.provider !== "unconfigured",
-        cooldownSeconds: Math.round(RESEND_COOLDOWN_MS / 1000),
+        cooldownSeconds: mailResult.delivered ? Math.round(RESEND_COOLDOWN_MS / 1000) : 0,
         ...(env.NODE_ENV !== "production"
           ? { devVerificationToken: rawToken, devVerificationCode: otpCode }
           : {}),

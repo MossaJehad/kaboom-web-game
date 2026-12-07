@@ -2,8 +2,25 @@ import fs from "node:fs";
 import path from "node:path";
 import nodemailer from "nodemailer";
 import { getEnv } from "../config/env.js";
+import { AppError } from "../utils/errors.js";
 
 export type MailProvider = "resend" | "smtp" | "dev-outbox" | "unconfigured";
+
+export class MailDeliveryError extends AppError {
+  readonly provider: MailProvider;
+  readonly providerStatus?: number;
+
+  constructor(
+    code: "EMAIL_DOMAIN_UNVERIFIED" | "EMAIL_DELIVERY_FAILED",
+    message: string,
+    provider: MailProvider,
+    providerStatus?: number
+  ) {
+    super(502, code, message, { provider, providerStatus });
+    this.provider = provider;
+    this.providerStatus = providerStatus;
+  }
+}
 
 export interface OutboundEmail {
   to: string;
@@ -156,26 +173,23 @@ export function buildPasswordResetEmail(params: {
   };
 }
 
-export async function sendMail(email: Omit<OutboundEmail, "sentAt">): Promise<SendMailResult> {
-  const env = getEnv();
-  const fromAddress = env.EMAIL_FROM || env.SMTP_FROM;
-  const record: OutboundEmail = {
-    ...email,
-    sentAt: new Date().toISOString(),
+async function sendViaResend(
+  email: Omit<OutboundEmail, "sentAt">,
+  apiKey: string,
+  fromAddress: string
+): Promise<SendMailResult> {
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${apiKey}`,
+    "Content-Type": "application/json",
+    "User-Agent": "skyhop-arcade/1.0",
   };
+  if (email.idempotencyKey) {
+    headers["Idempotency-Key"] = email.idempotencyKey.slice(0, 256);
+  }
 
-  // Priority 1: Resend HTTPS API (recommended for Vercel serverless — zero SMTP handshake latency)
-  if (env.RESEND_API_KEY) {
-    const headers: Record<string, string> = {
-      Authorization: `Bearer ${env.RESEND_API_KEY}`,
-      "Content-Type": "application/json",
-      "User-Agent": "skyhop-arcade/1.0",
-    };
-    if (email.idempotencyKey) {
-      headers["Idempotency-Key"] = email.idempotencyKey.slice(0, 256);
-    }
-
-    const response = await fetch("https://api.resend.com/emails", {
+  let response: Response;
+  try {
+    response = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers,
       body: JSON.stringify({
@@ -187,18 +201,70 @@ export async function sendMail(email: Omit<OutboundEmail, "sentAt">): Promise<Se
       }),
       signal: AbortSignal.timeout(10_000),
     });
-
-    if (!response.ok) {
-      const errBody = await response.text().catch(() => "");
-      throw new Error(`Resend API error (${response.status}): ${errBody || response.statusText}`);
+  } catch (err) {
+    if (process.env.NODE_ENV !== "test") {
+      console.error("Resend network error:", err);
     }
-
-    const data = (await response.json().catch(() => ({}))) as { id?: string };
-    return { delivered: true, provider: "resend", messageId: data.id };
+    throw new MailDeliveryError(
+      "EMAIL_DELIVERY_FAILED",
+      "Could not reach the email delivery service. Please try again shortly.",
+      "resend"
+    );
   }
 
-  // Priority 2: Standard SMTP relay (Brevo, Mailgun, SES, Postmark, Gmail App Password, Mailpit)
-  if (env.SMTP_HOST) {
+  if (!response.ok) {
+    const errBody = await response.text().catch(() => "");
+    let providerMessage = errBody || response.statusText;
+    try {
+      const parsed = JSON.parse(errBody) as { message?: string };
+      if (parsed.message) providerMessage = parsed.message;
+    } catch {
+      // plain text error body
+    }
+
+    if (process.env.NODE_ENV !== "test") {
+      console.error(
+        JSON.stringify({
+          level: "error",
+          msg: "Resend API rejected email",
+          status: response.status,
+          providerMessage,
+          kind: email.kind,
+        })
+      );
+    }
+
+    const isSandboxRestriction =
+      response.status === 403 &&
+      /only send testing emails|verify a domain/i.test(providerMessage);
+
+    if (isSandboxRestriction) {
+      throw new MailDeliveryError(
+        "EMAIL_DOMAIN_UNVERIFIED",
+        "Email sender domain is not verified yet. Resend test sender (onboarding@resend.dev) can only email the Resend account owner's address—verify a custom domain at resend.com/domains or configure SMTP.",
+        "resend",
+        response.status
+      );
+    }
+
+    throw new MailDeliveryError(
+      "EMAIL_DELIVERY_FAILED",
+      "Email delivery failed. Please try again shortly or contact support.",
+      "resend",
+      response.status
+    );
+  }
+
+  const data = (await response.json().catch(() => ({}))) as { id?: string };
+  return { delivered: true, provider: "resend", messageId: data.id };
+}
+
+async function sendViaSmtp(
+  email: Omit<OutboundEmail, "sentAt">,
+  env: ReturnType<typeof getEnv>,
+  fromAddress: string
+): Promise<SendMailResult> {
+  try {
     const transporter = nodemailer.createTransport({
       host: env.SMTP_HOST,
       port: env.SMTP_PORT,
@@ -217,6 +283,45 @@ export async function sendMail(email: Omit<OutboundEmail, "sentAt">): Promise<Se
       html: email.html,
     });
     return { delivered: true, provider: "smtp", messageId: info.messageId };
+  } catch (err) {
+    if (process.env.NODE_ENV !== "test") {
+      console.error("SMTP delivery error:", err);
+    }
+    throw new MailDeliveryError(
+      "EMAIL_DELIVERY_FAILED",
+      "Email delivery via SMTP failed. Please check SMTP credentials or try again shortly.",
+      "smtp"
+    );
+  }
+}
+
+export async function sendMail(email: Omit<OutboundEmail, "sentAt">): Promise<SendMailResult> {
+  const env = getEnv();
+  const fromAddress = env.EMAIL_FROM || env.SMTP_FROM;
+  const record: OutboundEmail = {
+    ...email,
+    sentAt: new Date().toISOString(),
+  };
+
+  // Priority 1: Resend HTTPS API (recommended for Vercel serverless — zero SMTP handshake latency)
+  if (env.RESEND_API_KEY) {
+    try {
+      return await sendViaResend(email, env.RESEND_API_KEY, fromAddress);
+    } catch (resendErr) {
+      // Automatic fallback to SMTP if configured alongside Resend
+      if (env.SMTP_HOST) {
+        if (process.env.NODE_ENV !== "test") {
+          console.warn("Resend failed; falling back to configured SMTP relay.");
+        }
+        return sendViaSmtp(email, env, env.SMTP_FROM || fromAddress);
+      }
+      throw resendErr;
+    }
+  }
+
+  // Priority 2: Standard SMTP relay (Brevo, Mailgun, SES, Postmark, Gmail App Password, Mailpit)
+  if (env.SMTP_HOST) {
+    return sendViaSmtp(email, env, fromAddress);
   }
 
   // Production without any configured provider: surface clearly instead of silently faking delivery

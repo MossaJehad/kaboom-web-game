@@ -31,6 +31,18 @@ export function conflict(message: string, code = "CONFLICT"): AppError {
   return new AppError(409, code, message);
 }
 
-export function tooManyRequests(message = "Too many requests", code = "RATE_LIMITED"): AppError {
-  return new AppError(429, code, message);
+export function tooManyRequests(
+  message = "Too many requests",
+  code = "RATE_LIMITED",
+  details?: unknown
+): AppError {
+  return new AppError(429, code, message, details);
+}
+
+export function badGateway(
+  message = "Upstream service unavailable",
+  code = "BAD_GATEWAY",
+  details?: unknown
+): AppError {
+  return new AppError(502, code, message, details);
 }
