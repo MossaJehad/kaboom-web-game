@@ -29,6 +29,11 @@ test.describe("SKYHOP Complete End-to-End Player Journey", () => {
     // Redirected to email verification page with token pre-filled in dev mode
     await expect(page).toHaveURL(/\/verify-email/);
 
+    // Resend button must be locked with a countdown waiter right after signup to prevent 429 spam
+    const resendBtn = page.getByTestId("resend-verification-btn");
+    await expect(resendBtn).toBeDisabled();
+    await expect(resendBtn).toContainText(/WAIT \d+s TO RESEND CODE/);
+
     // 2. Verify the account via UI
     await page.getByTestId("verify-email-submit-btn").click();
     await expect(page.getByTestId("email-verified-banner")).toBeVisible();
