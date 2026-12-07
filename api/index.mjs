@@ -4,15 +4,31 @@ let appPromise = null;
 
 async function getApp() {
   if (!appPromise) {
-    appPromise = buildApp({ logger: false }).then(async (app) => {
-      await app.ready();
-      return app;
-    });
+    appPromise = buildApp({ logger: false })
+      .then(async (app) => {
+        await app.ready();
+        return app;
+      })
+      .catch((err) => {
+        appPromise = null;
+        throw err;
+      });
   }
   return appPromise;
 }
 
 export default async function handler(req, res) {
   const app = await getApp();
-  app.server.emit("request", req, res);
+  await new Promise((resolve) => {
+    const done = () => {
+      res.off("finish", done);
+      res.off("close", done);
+      res.off("error", done);
+      resolve();
+    };
+    res.once("finish", done);
+    res.once("close", done);
+    res.once("error", done);
+    app.server.emit("request", req, res);
+  });
 }

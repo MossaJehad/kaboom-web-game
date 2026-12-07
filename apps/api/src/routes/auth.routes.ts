@@ -24,6 +24,7 @@ import {
   hashToken,
   verifyPassword,
 } from "../utils/crypto.js";
+import { INTERACTIVE_TX_OPTIONS, isPrismaErrorCode } from "../utils/db.js";
 import { badRequest, conflict, forbidden, unauthorized } from "../utils/errors.js";
 
 async function createSessionForUser(
@@ -85,94 +86,109 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
     const migratedSettings = body.guestMigration?.settings;
     const migratedLocalBest = body.guestMigration?.localClassicBest ?? 0;
 
-    const user = await prisma.$transaction(async (tx) => {
-      const created = await tx.user.create({
-        data: {
-          email: body.email,
-          emailLower,
-          username: body.username,
-          usernameLower,
-          passwordHash,
-          role: "USER",
-          status: "ACTIVE",
-          profile: {
-            create: {
-              displayName: body.username,
-              bio: "",
-              unlockedTitles: [],
+    let user;
+    try {
+      user = await prisma.$transaction(async (tx) => {
+        const created = await tx.user.create({
+          data: {
+            email: body.email,
+            emailLower,
+            username: body.username,
+            usernameLower,
+            passwordHash,
+            role: "USER",
+            status: "ACTIVE",
+            profile: {
+              create: {
+                displayName: body.username,
+                bio: "",
+                unlockedTitles: [],
+              },
+            },
+            stats: {
+              create: {
+                localMigratedClassicBest: Math.max(0, Math.min(9999, migratedLocalBest)),
+              },
+            },
+            wallet: {
+              create: {
+                balance: DEFAULT_ECONOMY_CONFIG.newAccountCoins,
+                totalEarned: DEFAULT_ECONOMY_CONFIG.newAccountCoins,
+              },
+            },
+            settings: {
+              create: migratedSettings
+                ? {
+                    masterVolume: migratedSettings.masterVolume ?? 0.8,
+                    musicVolume: migratedSettings.musicVolume ?? 0.55,
+                    sfxVolume: migratedSettings.sfxVolume ?? 0.85,
+                    ambientVolume: migratedSettings.ambientVolume ?? 0.5,
+                    reducedMotion: migratedSettings.reducedMotion ?? false,
+                    highContrast: migratedSettings.highContrast ?? false,
+                    screenShake: migratedSettings.screenShake ?? true,
+                    vibration: migratedSettings.vibration ?? true,
+                  }
+                : {},
+            },
+            equippedCosmetics: { create: {} },
+            emailTokens: {
+              create: {
+                tokenHash: hashToken(verifyRawToken),
+                expiresAt: verifyExpires,
+              },
             },
           },
-          stats: {
-            create: {
-              localMigratedClassicBest: Math.max(0, Math.min(9999, migratedLocalBest)),
-            },
-          },
-          wallet: {
-            create: {
-              balance: DEFAULT_ECONOMY_CONFIG.newAccountCoins,
-              totalEarned: DEFAULT_ECONOMY_CONFIG.newAccountCoins,
-            },
-          },
-          settings: {
-            create: migratedSettings
-              ? {
-                  masterVolume: migratedSettings.masterVolume ?? 0.8,
-                  musicVolume: migratedSettings.musicVolume ?? 0.55,
-                  sfxVolume: migratedSettings.sfxVolume ?? 0.85,
-                  ambientVolume: migratedSettings.ambientVolume ?? 0.5,
-                  reducedMotion: migratedSettings.reducedMotion ?? false,
-                  highContrast: migratedSettings.highContrast ?? false,
-                  screenShake: migratedSettings.screenShake ?? true,
-                  vibration: migratedSettings.vibration ?? true,
-                }
-              : {},
-          },
-          equippedCosmetics: { create: {} },
-          emailTokens: {
-            create: {
-              tokenHash: hashToken(verifyRawToken),
-              expiresAt: verifyExpires,
-            },
-          },
-        },
-      });
-
-      await tx.currencyTransaction.create({
-        data: {
-          userId: created.id,
-          amount: DEFAULT_ECONOMY_CONFIG.newAccountCoins,
-          balanceAfter: DEFAULT_ECONOMY_CONFIG.newAccountCoins,
-          type: "CREDIT",
-          source: "NEW_ACCOUNT",
-          description: "Welcome bonus coins",
-          idempotencyKey: `signup:${created.id}`,
-        },
-      });
-
-      if (defaultItems.length > 0) {
-        await tx.userInventory.createMany({
-          data: defaultItems.map((d) => ({
-            userId: created.id,
-            cosmeticItemId: d.id,
-            acquiredVia: "DEFAULT",
-          })),
-          skipDuplicates: true,
         });
-      }
 
-      return created;
-    });
+        await tx.currencyTransaction.create({
+          data: {
+            userId: created.id,
+            amount: DEFAULT_ECONOMY_CONFIG.newAccountCoins,
+            balanceAfter: DEFAULT_ECONOMY_CONFIG.newAccountCoins,
+            type: "CREDIT",
+            source: "NEW_ACCOUNT",
+            description: "Welcome bonus coins",
+            idempotencyKey: `signup:${created.id}`,
+          },
+        });
+
+        if (defaultItems.length > 0) {
+          await tx.userInventory.createMany({
+            data: defaultItems.map((d) => ({
+              userId: created.id,
+              cosmeticItemId: d.id,
+              acquiredVia: "DEFAULT",
+            })),
+            skipDuplicates: true,
+          });
+        }
+
+        return created;
+      }, INTERACTIVE_TX_OPTIONS);
+    } catch (err) {
+      if (isPrismaErrorCode(err, "P2002")) {
+        throw conflict("An account with this email or username already exists.", "ACCOUNT_CONFLICT");
+      }
+      throw err;
+    }
 
     const env = getEnv();
     const verifyUrl = `${env.APP_URL}/verify-email?token=${encodeURIComponent(verifyRawToken)}`;
-    await sendMail({
-      to: user.email,
-      subject: "Verify your SKYHOP Arcade account",
-      text: `Welcome to SKYHOP, ${user.username}! Verify your email here: ${verifyUrl}`,
-      html: `<p>Welcome to <strong>SKYHOP Arcade</strong>, ${user.username}!</p><p><a href="${verifyUrl}">Verify your email address</a></p>`,
-      token: verifyRawToken,
-      kind: "VERIFY_EMAIL",
-    });
+    try {
+      await sendMail({
+        to: user.email,
+        subject: "Verify your SKYHOP Arcade account",
+        text: `Welcome to SKYHOP, ${user.username}! Verify your email here: ${verifyUrl}`,
+        html: `<p>Welcome to <strong>SKYHOP Arcade</strong>, ${user.username}!</p><p><a href="${verifyUrl}">Verify your email address</a></p>`,
+        token: verifyRawToken,
+        kind: "VERIFY_EMAIL",
+      });
+    } catch (mailErr) {
+      request.log.error(mailErr);
+      if (env.NODE_ENV !== "test") {
+        console.error("Failed to send welcome verification email:", mailErr);
+      }
+    }
 
     const session = await createSessionForUser(user.id, request.headers["user-agent"], request.ip);
     setAuthCookies(reply, session.rawToken, session.csrfToken, session.expiresAt);
@@ -209,11 +225,17 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
       );
     }
 
-    if (user.status === "SUSPENDED" && user.suspendedUntil && user.suspendedUntil.getTime() > Date.now()) {
-      throw forbidden(
-        `This account is suspended until ${user.suspendedUntil.toISOString()}.`,
-        "ACCOUNT_SUSPENDED"
-      );
+    if (user.status === "SUSPENDED" && user.suspendedUntil) {
+      if (user.suspendedUntil.getTime() > Date.now()) {
+        throw forbidden(
+          `This account is suspended until ${user.suspendedUntil.toISOString()}.`,
+          "ACCOUNT_SUSPENDED"
+        );
+      }
+      await prisma.user.update({
+        where: { id: user.id },
+        data: { status: "ACTIVE", suspendedUntil: null },
+      });
     }
 
     const session = await createSessionForUser(user.id, request.headers["user-agent"], request.ip);

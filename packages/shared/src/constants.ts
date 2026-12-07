@@ -281,6 +281,7 @@ export function calculateSessionXp(params: {
   mode: GameModeSlug;
   isDailyChallengeCompleted: boolean;
   isPersonalRecord: boolean;
+  dailyChallengeRewardXp?: number;
 }): number {
   const modeMultiplier =
     params.mode === "hardcore"
@@ -294,6 +295,6 @@ export function calculateSessionXp(params: {
   const baseXp = params.durationMs >= 4000 ? 10 : 3;
   const obstacleXp = params.score * 6;
   const prBonus = params.isPersonalRecord ? 25 : 0;
-  const dailyBonus = params.isDailyChallengeCompleted ? 50 : 0;
+  const dailyBonus = params.isDailyChallengeCompleted ? (params.dailyChallengeRewardXp ?? 50) : 0;
   return Math.max(1, Math.round((baseXp + obstacleXp) * modeMultiplier) + prBonus + dailyBonus);
 }

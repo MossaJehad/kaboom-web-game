@@ -3,6 +3,7 @@ import { prisma } from "@skyhop/database";
 import { blockUserSchema, friendRequestSchema } from "@skyhop/shared";
 import { requireAuth } from "../plugins/auth.js";
 import { evaluateUserAchievementsTx } from "../services/progression.service.js";
+import { INTERACTIVE_TX_OPTIONS } from "../utils/db.js";
 import { badRequest, conflict, forbidden, notFound } from "../utils/errors.js";
 
 function canonicalPair(a: string, b: string): [string, string] {
@@ -142,10 +143,14 @@ export async function friendsRoutes(fastify: FastifyInstance): Promise<void> {
           where: { id: reverse.id },
           data: { status: "ACCEPTED", respondedAt: new Date() },
         });
-        await tx.friendship.create({ data: { userAId: a, userBId: b } });
+        await tx.friendship.upsert({
+          where: { userAId_userBId: { userAId: a, userBId: b } },
+          update: {},
+          create: { userAId: a, userBId: b },
+        });
         await evaluateUserAchievementsTx(tx, auth.user.id);
         await evaluateUserAchievementsTx(tx, target.id);
-      });
+      }, INTERACTIVE_TX_OPTIONS);
       return reply.status(201).send({ ok: true, autoAccepted: true });
     }
 
@@ -185,7 +190,7 @@ export async function friendsRoutes(fastify: FastifyInstance): Promise<void> {
       });
       await evaluateUserAchievementsTx(tx, fr.senderId);
       await evaluateUserAchievementsTx(tx, fr.receiverId);
-    });
+    }, INTERACTIVE_TX_OPTIONS);
 
     return reply.send({ ok: true });
   });
@@ -198,6 +203,9 @@ export async function friendsRoutes(fastify: FastifyInstance): Promise<void> {
     const fr = await prisma.friendRequest.findUnique({ where: { id } });
     if (!fr || (fr.receiverId !== auth.user.id && fr.senderId !== auth.user.id)) {
       throw notFound("Friend request not found.");
+    }
+    if (fr.status !== "PENDING") {
+      throw badRequest("This friend request is no longer pending.", "REQUEST_NOT_PENDING");
     }
 
     await prisma.friendRequest.update({
@@ -292,8 +300,32 @@ export async function friendsRoutes(fastify: FastifyInstance): Promise<void> {
       include: { stats: true, profile: true, equippedCosmetics: true },
     });
 
-    if (target.profile?.showStats === false && target.id !== me.id) {
-      throw forbidden("This player keeps their gameplay stats private.");
+    if (target.id !== me.id) {
+      const blocked = await prisma.blockedUser.findFirst({
+        where: {
+          OR: [
+            { blockerId: target.id, blockedId: me.id },
+            { blockerId: me.id, blockedId: target.id },
+          ],
+        },
+      });
+      if (blocked) {
+        throw notFound("Player not found.");
+      }
+
+      if (target.profile?.isPublic === false) {
+        const [a, b] = canonicalPair(me.id, target.id);
+        const friendship = await prisma.friendship.findUnique({
+          where: { userAId_userBId: { userAId: a, userBId: b } },
+        });
+        if (!friendship) {
+          throw forbidden("This player keeps their profile private.");
+        }
+      }
+
+      if (target.profile?.showStats === false) {
+        throw forbidden("This player keeps their gameplay stats private.");
+      }
     }
 
     return reply.send({

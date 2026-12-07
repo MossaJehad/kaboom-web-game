@@ -1,5 +1,6 @@
 import { prisma, Prisma, type CosmeticCategory, type CosmeticRarity } from "@skyhop/database";
 import type { CosmeticItemDTO } from "@skyhop/shared";
+import { INTERACTIVE_TX_OPTIONS } from "../utils/db.js";
 import { badRequest, conflict, forbidden, notFound } from "../utils/errors.js";
 import { debitCoinsTx } from "./economy.service.js";
 import { evaluateUserAchievementsTx } from "./progression.service.js";
@@ -199,7 +200,7 @@ export async function purchaseCosmetic(params: {
         newWalletBalance: debit.balance,
         newlyUnlockedAchievements,
       };
-    });
+    }, INTERACTIVE_TX_OPTIONS);
   } catch (err: unknown) {
     // Handle concurrent unique constraint conflict cleanly
     if (

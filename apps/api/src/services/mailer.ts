@@ -54,10 +54,14 @@ export async function sendMail(email: Omit<OutboundEmail, "sentAt">): Promise<vo
     inMemoryDevOutbox.shift();
   }
 
-  if (env.NODE_ENV === "development") {
-    const outboxDir = path.resolve(process.cwd(), "dev-outbox");
-    fs.mkdirSync(outboxDir, { recursive: true });
-    const file = path.join(outboxDir, "emails.jsonl");
-    fs.appendFileSync(file, `${JSON.stringify(record)}\n`);
+  if (env.NODE_ENV === "development" && !process.env.VERCEL) {
+    try {
+      const outboxDir = path.resolve(process.cwd(), "dev-outbox");
+      fs.mkdirSync(outboxDir, { recursive: true });
+      const file = path.join(outboxDir, "emails.jsonl");
+      fs.appendFileSync(file, `${JSON.stringify(record)}\n`);
+    } catch (err) {
+      console.warn("Could not persist dev-outbox email:", err);
+    }
   }
 }

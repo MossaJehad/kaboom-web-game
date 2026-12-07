@@ -96,6 +96,12 @@ const authPluginImpl: FastifyPluginAsync = async (fastify) => {
   fastify.decorateRequest("auth", null);
 
   fastify.addHook("preHandler", async (request) => {
+    const urlPathOnly = request.url.split("?")[0] ?? "";
+    if (urlPathOnly === "/api/health") {
+      request.auth = null;
+      return;
+    }
+
     const rawToken = request.cookies?.[SESSION_COOKIE_NAME];
     if (!rawToken) {
       request.auth = null;

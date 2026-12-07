@@ -1,5 +1,10 @@
 import { prisma, Prisma } from "@skyhop/database";
-import { calculateLevelProgress, getLevelReward, type GameModeSlug } from "@skyhop/shared";
+import {
+  calculateLevelProgress,
+  getLevelReward,
+  type GameModeSlug,
+  type LevelRewardDefinition,
+} from "@skyhop/shared";
 import { creditCoinsTx } from "./economy.service.js";
 import {
   getEndOfUtcDay,
@@ -7,19 +12,96 @@ import {
   getUtcDateKey,
   getUtcIsoWeekKey,
 } from "../utils/crypto.js";
+import { INTERACTIVE_TX_OPTIONS } from "../utils/db.js";
 import { badRequest, notFound } from "../utils/errors.js";
 
 export interface LevelUpAwardResult {
   newTotalXp: number;
   newLevel: number;
   leveledUp: boolean;
-  levelsGained: Array<{
-    level: number;
-    coins: number;
-    title?: string;
-    unlockCosmeticSlug?: string;
-  }>;
+  levelsGained: LevelRewardDefinition[];
   totalLevelCoins: number;
+}
+
+export interface PrefetchedAchievementMetrics {
+  stats?: {
+    totalGames: number;
+    highestScore: number;
+    hardcoreHighScore: number;
+    zenHighScore: number;
+    totalObstaclesPassed: number;
+    dailyChallengesCompleted: number;
+    comebackAchieved: number;
+    level: number;
+  };
+  wallet?: {
+    totalEarned: number;
+  };
+}
+
+export function computeLevelUpRewards(oldLevel: number, newLevel: number): LevelRewardDefinition[] {
+  const rewards: LevelRewardDefinition[] = [];
+  for (let lvl = oldLevel + 1; lvl <= newLevel; lvl++) {
+    rewards.push(getLevelReward(lvl));
+  }
+  return rewards;
+}
+
+export async function applyLevelUpUnlocksTx(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  levelsGained: readonly LevelRewardDefinition[]
+): Promise<void> {
+  if (levelsGained.length === 0) return;
+
+  const newTitles = levelsGained
+    .map((r) => r.title)
+    .filter((t): t is string => Boolean(t));
+  const cosmeticUnlocks = levelsGained
+    .filter((r): r is LevelRewardDefinition & { unlockCosmeticSlug: string } => Boolean(r.unlockCosmeticSlug));
+
+  const [profile, cosmetics] = await Promise.all([
+    newTitles.length > 0 ? tx.userProfile.findUnique({ where: { userId } }) : Promise.resolve(null),
+    cosmeticUnlocks.length > 0
+      ? tx.cosmeticItem.findMany({
+          where: { slug: { in: cosmeticUnlocks.map((c) => c.unlockCosmeticSlug) } },
+          select: { id: true, slug: true },
+        })
+      : Promise.resolve([]),
+  ]);
+
+  const ops: Promise<unknown>[] = [];
+
+  if (profile && newTitles.length > 0) {
+    const unlockedTitles = new Set(profile.unlockedTitles);
+    for (const t of newTitles) unlockedTitles.add(t);
+    if (unlockedTitles.size !== profile.unlockedTitles.length) {
+      ops.push(
+        tx.userProfile.update({
+          where: { userId },
+          data: { unlockedTitles: Array.from(unlockedTitles) },
+        })
+      );
+    }
+  }
+
+  if (cosmetics.length > 0) {
+    const levelBySlug = new Map(cosmeticUnlocks.map((c) => [c.unlockCosmeticSlug, c.level]));
+    ops.push(
+      tx.userInventory.createMany({
+        data: cosmetics.map((c) => ({
+          userId,
+          cosmeticItemId: c.id,
+          acquiredVia: `LEVEL_${levelBySlug.get(c.slug) ?? 1}`,
+        })),
+        skipDuplicates: true,
+      })
+    );
+  }
+
+  if (ops.length > 0) {
+    await Promise.all(ops);
+  }
 }
 
 export async function awardXpAndHandleLevelUpsTx(
@@ -41,59 +123,27 @@ export async function awardXpAndHandleLevelUpsTx(
     },
   });
 
-  const levelsGained: LevelUpAwardResult["levelsGained"] = [];
+  const levelsGained = computeLevelUpRewards(oldLevel, newLevel);
   let totalLevelCoins = 0;
 
-  if (newLevel > oldLevel) {
-    const profile = await tx.userProfile.findUnique({ where: { userId } });
-    const unlockedTitles = new Set(profile?.unlockedTitles ?? []);
-
-    for (let lvl = oldLevel + 1; lvl <= newLevel; lvl++) {
-      const reward = getLevelReward(lvl);
-      const coinRes = await creditCoinsTx(tx, {
-        userId,
-        amount: reward.coins,
-        source: "LEVEL_UP",
-        description: `Reached Player Level ${lvl}`,
-        idempotencyKey: `level_up:${userId}:${lvl}`,
-        metadata: { level: lvl },
-      });
-      if (coinRes.applied) {
-        totalLevelCoins += reward.coins;
-      }
-
-      if (reward.title) {
-        unlockedTitles.add(reward.title);
-      }
-
-      if (reward.unlockCosmeticSlug) {
-        const cosmetic = await tx.cosmeticItem.findUnique({
-          where: { slug: reward.unlockCosmeticSlug },
+  if (levelsGained.length > 0) {
+    for (const reward of levelsGained) {
+      if (reward.coins > 0) {
+        const coinRes = await creditCoinsTx(tx, {
+          userId,
+          amount: reward.coins,
+          source: "LEVEL_UP",
+          description: `Reached Player Level ${reward.level}`,
+          idempotencyKey: `level_up:${userId}:${reward.level}`,
+          metadata: { level: reward.level },
         });
-        if (cosmetic) {
-          await tx.userInventory.upsert({
-            where: {
-              userId_cosmeticItemId: { userId, cosmeticItemId: cosmetic.id },
-            },
-            update: {},
-            create: {
-              userId,
-              cosmeticItemId: cosmetic.id,
-              acquiredVia: `LEVEL_${lvl}`,
-            },
-          });
+        if (coinRes.applied) {
+          totalLevelCoins += reward.coins;
         }
       }
-
-      levelsGained.push(reward);
     }
 
-    if (profile) {
-      await tx.userProfile.update({
-        where: { userId },
-        data: { unlockedTitles: Array.from(unlockedTitles) },
-      });
-    }
+    await applyLevelUpUnlocksTx(tx, userId, levelsGained);
   }
 
   return {
@@ -107,26 +157,35 @@ export async function awardXpAndHandleLevelUpsTx(
 
 export async function evaluateUserAchievementsTx(
   tx: Prisma.TransactionClient,
-  userId: string
+  userId: string,
+  prefetched?: PrefetchedAchievementMetrics
 ): Promise<Array<{ slug: string; name: string; rewardCoins: number }>> {
-  const [stats, wallet, achievements, existingUA, birdCount, sceneCount, purchaseCount, friendsCount] =
-    await Promise.all([
-      tx.playerStats.findUniqueOrThrow({ where: { userId } }),
-      tx.wallet.findUniqueOrThrow({ where: { userId } }),
-      tx.achievement.findMany({ where: { isActive: true } }),
-      tx.userAchievement.findMany({ where: { userId } }),
-      tx.userInventory.count({
-        where: { userId, cosmeticItem: { category: "BIRD_SKIN" } },
-      }),
-      tx.userInventory.count({
-        where: { userId, cosmeticItem: { category: "SCENE" } },
-      }),
-      tx.purchase.count({ where: { userId } }),
-      tx.friendship.count({
-        where: { OR: [{ userAId: userId }, { userBId: userId }] },
-      }),
-    ]);
+  const [stats, wallet, achievements, existingUA, countsRows] = await Promise.all([
+    prefetched?.stats
+      ? Promise.resolve(prefetched.stats)
+      : tx.playerStats.findUniqueOrThrow({ where: { userId } }),
+    prefetched?.wallet
+      ? Promise.resolve(prefetched.wallet)
+      : tx.wallet.findUniqueOrThrow({ where: { userId } }),
+    tx.achievement.findMany({ where: { isActive: true } }),
+    tx.userAchievement.findMany({ where: { userId } }),
+    tx.$queryRaw<
+      Array<{
+        birdCount: bigint;
+        sceneCount: bigint;
+        purchaseCount: bigint;
+        friendsCount: bigint;
+      }>
+    >`
+      SELECT
+        (SELECT COUNT(*)::bigint FROM "UserInventory" ui JOIN "CosmeticItem" ci ON ci."id" = ui."cosmeticItemId" WHERE ui."userId" = ${userId} AND ci."category" = 'BIRD_SKIN') AS "birdCount",
+        (SELECT COUNT(*)::bigint FROM "UserInventory" ui JOIN "CosmeticItem" ci ON ci."id" = ui."cosmeticItemId" WHERE ui."userId" = ${userId} AND ci."category" = 'SCENE') AS "sceneCount",
+        (SELECT COUNT(*)::bigint FROM "Purchase" WHERE "userId" = ${userId}) AS "purchaseCount",
+        (SELECT COUNT(*)::bigint FROM "Friendship" WHERE "userAId" = ${userId} OR "userBId" = ${userId}) AS "friendsCount"
+    `,
+  ]);
 
+  const counts = countsRows[0];
   const metrics: Record<string, number> = {
     total_games: stats.totalGames,
     highest_score: stats.highestScore,
@@ -135,16 +194,27 @@ export async function evaluateUserAchievementsTx(
     total_obstacles: stats.totalObstaclesPassed,
     daily_challenges_completed: stats.dailyChallengesCompleted,
     comeback_achieved: stats.comebackAchieved,
-    total_purchases: purchaseCount,
-    owned_bird_skins: birdCount,
-    owned_scenes: sceneCount,
+    total_purchases: Number(counts?.purchaseCount ?? 0n),
+    owned_bird_skins: Number(counts?.birdCount ?? 0n),
+    owned_scenes: Number(counts?.sceneCount ?? 0n),
     total_coins_earned: wallet.totalEarned,
     player_level: stats.level,
-    friends_count: friendsCount,
+    friends_count: Number(counts?.friendsCount ?? 0n),
   };
 
   const uaMap = new Map(existingUA.map((u) => [u.achievementId, u]));
   const newlyUnlocked: Array<{ slug: string; name: string; rewardCoins: number }> = [];
+  const toCreate: Array<{
+    userId: string;
+    achievementId: string;
+    progress: number;
+    unlockedAt: Date | null;
+  }> = [];
+  const toUpdate: Array<{
+    id: string;
+    progress: number;
+    unlockedAt: Date | null;
+  }> = [];
   const now = new Date();
 
   for (const ach of achievements) {
@@ -154,13 +224,11 @@ export async function evaluateUserAchievementsTx(
 
     if (!existing) {
       if (val > 0 || isNowUnlocked) {
-        await tx.userAchievement.create({
-          data: {
-            userId,
-            achievementId: ach.id,
-            progress: val,
-            unlockedAt: isNowUnlocked ? now : null,
-          },
+        toCreate.push({
+          userId,
+          achievementId: ach.id,
+          progress: val,
+          unlockedAt: isNowUnlocked ? now : null,
         });
         if (isNowUnlocked) {
           newlyUnlocked.push({
@@ -171,14 +239,13 @@ export async function evaluateUserAchievementsTx(
         }
       }
     } else {
+      const nextProgress = Math.max(existing.progress, val);
       const shouldUnlock = !existing.unlockedAt && isNowUnlocked;
-      if (existing.progress !== val || shouldUnlock) {
-        await tx.userAchievement.update({
-          where: { id: existing.id },
-          data: {
-            progress: Math.max(existing.progress, val),
-            unlockedAt: shouldUnlock ? now : existing.unlockedAt,
-          },
+      if (nextProgress !== existing.progress || shouldUnlock) {
+        toUpdate.push({
+          id: existing.id,
+          progress: nextProgress,
+          unlockedAt: shouldUnlock ? now : existing.unlockedAt,
         });
         if (shouldUnlock) {
           newlyUnlocked.push({
@@ -191,75 +258,105 @@ export async function evaluateUserAchievementsTx(
     }
   }
 
+  if (toCreate.length > 0) {
+    await tx.userAchievement.createMany({
+      data: toCreate,
+      skipDuplicates: true,
+    });
+  }
+
+  if (toUpdate.length > 0) {
+    const values = Prisma.join(
+      toUpdate.map(
+        (u) => Prisma.sql`(${u.id}, ${u.progress}::int, ${u.unlockedAt}::timestamp(3))`
+      )
+    );
+    await tx.$executeRaw`
+      UPDATE "UserAchievement" AS ua
+      SET
+        "progress" = GREATEST(ua."progress", v."progress"),
+        "unlockedAt" = COALESCE(ua."unlockedAt", v."unlockedAt")
+      FROM (VALUES ${values}) AS v("id", "progress", "unlockedAt")
+      WHERE ua."id" = v."id"
+    `;
+  }
+
   return newlyUnlocked;
 }
 
 export async function claimAchievementReward(userId: string, achievementSlug: string) {
-  return prisma.$transaction(async (tx) => {
-    const achievement = await tx.achievement.findUnique({
-      where: { slug: achievementSlug },
-    });
-    if (!achievement) {
-      throw notFound("Achievement not found");
-    }
-
-    const ua = await tx.userAchievement.findUnique({
-      where: {
-        userId_achievementId: { userId, achievementId: achievement.id },
-      },
-    });
-    if (!ua || !ua.unlockedAt) {
-      throw badRequest("Achievement has not been unlocked yet.", "ACHIEVEMENT_NOT_UNLOCKED");
-    }
-    if (ua.claimedAt) {
-      throw badRequest("Achievement reward has already been claimed.", "ALREADY_CLAIMED");
-    }
-
-    // Atomic conditional update prevents duplicate claim race conditions
-    const claimUpdate = await tx.userAchievement.updateMany({
-      where: {
-        id: ua.id,
-        claimedAt: null,
-      },
-      data: { claimedAt: new Date() },
-    });
-    if (claimUpdate.count === 0) {
-      throw badRequest("Achievement reward has already been claimed.", "ALREADY_CLAIMED");
-    }
-
-    const coinRes = await creditCoinsTx(tx, {
-      userId,
-      amount: achievement.rewardCoins,
-      source: "ACHIEVEMENT",
-      description: `Achievement reward: ${achievement.name}`,
-      idempotencyKey: `achievement:${userId}:${achievement.id}`,
-      metadata: { achievementSlug: achievement.slug },
-    });
-
-    if (achievement.rewardTitle) {
-      const profile = await tx.userProfile.findUnique({ where: { userId } });
-      if (profile && !profile.unlockedTitles.includes(achievement.rewardTitle)) {
-        await tx.userProfile.update({
-          where: { userId },
-          data: { unlockedTitles: [...profile.unlockedTitles, achievement.rewardTitle] },
-        });
+  return prisma.$transaction(
+    async (tx) => {
+      const achievement = await tx.achievement.findUnique({
+        where: { slug: achievementSlug },
+      });
+      if (!achievement) {
+        throw notFound("Achievement not found");
       }
-    }
 
-    const xpRes = await awardXpAndHandleLevelUpsTx(tx, userId, achievement.rewardXp);
-    const wallet = await tx.wallet.findUniqueOrThrow({ where: { userId } });
+      const ua = await tx.userAchievement.findUnique({
+        where: {
+          userId_achievementId: { userId, achievementId: achievement.id },
+        },
+      });
+      if (!ua || !ua.unlockedAt) {
+        throw badRequest("Achievement has not been unlocked yet.", "ACHIEVEMENT_NOT_UNLOCKED");
+      }
+      if (ua.claimedAt) {
+        throw badRequest("Achievement reward has already been claimed.", "ALREADY_CLAIMED");
+      }
 
-    return {
-      achievementSlug: achievement.slug,
-      coinsAwarded: achievement.rewardCoins,
-      xpAwarded: achievement.rewardXp,
-      rewardTitle: achievement.rewardTitle,
-      newWalletBalance: wallet.balance,
-      leveledUp: xpRes.leveledUp,
-      newLevel: xpRes.newLevel,
-      transactionId: coinRes.transactionId,
-    };
-  });
+      // Atomic conditional update prevents duplicate claim race conditions
+      const claimUpdate = await tx.userAchievement.updateMany({
+        where: {
+          id: ua.id,
+          claimedAt: null,
+        },
+        data: { claimedAt: new Date() },
+      });
+      if (claimUpdate.count === 0) {
+        throw badRequest("Achievement reward has already been claimed.", "ALREADY_CLAIMED");
+      }
+
+      let transactionId: string | null = null;
+      if (achievement.rewardCoins > 0) {
+        const coinRes = await creditCoinsTx(tx, {
+          userId,
+          amount: achievement.rewardCoins,
+          source: "ACHIEVEMENT",
+          description: `Achievement reward: ${achievement.name}`,
+          idempotencyKey: `achievement:${userId}:${achievement.id}`,
+          metadata: { achievementSlug: achievement.slug },
+        });
+        transactionId = coinRes.transactionId;
+      }
+
+      if (achievement.rewardTitle) {
+        const profile = await tx.userProfile.findUnique({ where: { userId } });
+        if (profile && !profile.unlockedTitles.includes(achievement.rewardTitle)) {
+          await tx.userProfile.update({
+            where: { userId },
+            data: { unlockedTitles: [...profile.unlockedTitles, achievement.rewardTitle] },
+          });
+        }
+      }
+
+      const xpRes = await awardXpAndHandleLevelUpsTx(tx, userId, achievement.rewardXp);
+      const wallet = await tx.wallet.findUniqueOrThrow({ where: { userId } });
+
+      return {
+        achievementSlug: achievement.slug,
+        coinsAwarded: achievement.rewardCoins,
+        xpAwarded: achievement.rewardXp,
+        rewardTitle: achievement.rewardTitle,
+        newWalletBalance: wallet.balance,
+        leveledUp: xpRes.leveledUp,
+        newLevel: xpRes.newLevel,
+        transactionId,
+      };
+    },
+    INTERACTIVE_TX_OPTIONS
+  );
 }
 
 // ---------- Daily & Weekly Rotating Missions ----------
@@ -292,7 +389,18 @@ export async function ensureActiveMissionsForUserTx(
   const dailyExpires = getEndOfUtcDay(now);
   const weeklyExpires = getEndOfUtcWeek(now);
 
-  const allMissions = await tx.mission.findMany({ where: { isActive: true } });
+  const [allMissions, existing] = await Promise.all([
+    tx.mission.findMany({ where: { isActive: true } }),
+    tx.userMission.findMany({
+      where: {
+        userId,
+        periodKey: { in: [dailyPeriod, weeklyPeriod] },
+      },
+      include: { mission: true },
+      orderBy: [{ mission: { cadence: "asc" } }, { mission: { slug: "asc" } }],
+    }),
+  ]);
+
   const dailyPool = allMissions.filter((m) => m.cadence === "DAILY");
   const weeklyPool = allMissions.filter((m) => m.cadence === "WEEKLY");
 
@@ -304,25 +412,23 @@ export async function ensureActiveMissionsForUserTx(
     ...chosenWeekly.map((m) => ({ mission: m, periodKey: weeklyPeriod, expiresAt: weeklyExpires })),
   ];
 
-  for (const entry of desired) {
-    await tx.userMission.upsert({
-      where: {
-        userId_missionId_periodKey: {
-          userId,
-          missionId: entry.mission.id,
-          periodKey: entry.periodKey,
-        },
-      },
-      update: {},
-      create: {
-        userId,
-        missionId: entry.mission.id,
-        periodKey: entry.periodKey,
-        progress: 0,
-        expiresAt: entry.expiresAt,
-      },
-    });
+  const existingKeys = new Set(existing.map((um) => `${um.missionId}:${um.periodKey}`));
+  const missing = desired.filter((d) => !existingKeys.has(`${d.mission.id}:${d.periodKey}`));
+
+  if (missing.length === 0) {
+    return existing;
   }
+
+  await tx.userMission.createMany({
+    data: missing.map((entry) => ({
+      userId,
+      missionId: entry.mission.id,
+      periodKey: entry.periodKey,
+      progress: 0,
+      expiresAt: entry.expiresAt,
+    })),
+    skipDuplicates: true,
+  });
 
   return tx.userMission.findMany({
     where: {
@@ -349,6 +455,13 @@ export async function updateMissionProgressFromGameTx(
 ): Promise<void> {
   const now = params.now ?? new Date();
   const activeMissions = await ensureActiveMissionsForUserTx(tx, params.userId, now);
+
+  const toUpdate: Array<{
+    id: string;
+    progress: number;
+    completedAt: Date | null;
+    metadata: Record<string, unknown>;
+  }> = [];
 
   for (const um of activeMissions) {
     if (um.completedAt) continue;
@@ -396,63 +509,86 @@ export async function updateMissionProgressFromGameTx(
     const completedNow = capped >= um.mission.targetValue;
 
     if (capped !== um.progress || completedNow) {
-      await tx.userMission.update({
-        where: { id: um.id },
-        data: {
-          progress: capped,
-          completedAt: completedNow ? now : null,
-          metadata: nextMetadata as Prisma.InputJsonValue,
-        },
+      toUpdate.push({
+        id: um.id,
+        progress: capped,
+        completedAt: completedNow ? now : null,
+        metadata: nextMetadata,
       });
     }
+  }
+
+  if (toUpdate.length > 0) {
+    const values = Prisma.join(
+      toUpdate.map(
+        (u) =>
+          Prisma.sql`(${u.id}, ${u.progress}::int, ${u.completedAt}::timestamp(3), ${JSON.stringify(u.metadata)}::jsonb)`
+      )
+    );
+    await tx.$executeRaw`
+      UPDATE "UserMission" AS um
+      SET
+        "progress" = v."progress",
+        "completedAt" = COALESCE(um."completedAt", v."completedAt"),
+        "metadata" = v."metadata"
+      FROM (VALUES ${values}) AS v("id", "progress", "completedAt", "metadata")
+      WHERE um."id" = v."id"
+    `;
   }
 }
 
 export async function claimMissionReward(userId: string, userMissionId: string) {
-  return prisma.$transaction(async (tx) => {
-    const um = await tx.userMission.findFirst({
-      where: { id: userMissionId, userId },
-      include: { mission: true },
-    });
-    if (!um) {
-      throw notFound("Mission assignment not found");
-    }
-    if (!um.completedAt) {
-      throw badRequest("Mission is not yet completed.", "MISSION_NOT_COMPLETED");
-    }
-    if (um.claimedAt) {
-      throw badRequest("Mission reward has already been claimed.", "ALREADY_CLAIMED");
-    }
+  return prisma.$transaction(
+    async (tx) => {
+      const um = await tx.userMission.findFirst({
+        where: { id: userMissionId, userId },
+        include: { mission: true },
+      });
+      if (!um) {
+        throw notFound("Mission assignment not found");
+      }
+      if (!um.completedAt) {
+        throw badRequest("Mission is not yet completed.", "MISSION_NOT_COMPLETED");
+      }
+      if (um.claimedAt) {
+        throw badRequest("Mission reward has already been claimed.", "ALREADY_CLAIMED");
+      }
 
-    const updated = await tx.userMission.updateMany({
-      where: { id: um.id, claimedAt: null },
-      data: { claimedAt: new Date() },
-    });
-    if (updated.count === 0) {
-      throw badRequest("Mission reward has already been claimed.", "ALREADY_CLAIMED");
-    }
+      const updated = await tx.userMission.updateMany({
+        where: { id: um.id, claimedAt: null },
+        data: { claimedAt: new Date() },
+      });
+      if (updated.count === 0) {
+        throw badRequest("Mission reward has already been claimed.", "ALREADY_CLAIMED");
+      }
 
-    const coinRes = await creditCoinsTx(tx, {
-      userId,
-      amount: um.mission.rewardCoins,
-      source: "MISSION",
-      description: `Mission completed: ${um.mission.name}`,
-      idempotencyKey: `mission:${userId}:${um.id}`,
-      metadata: { missionSlug: um.mission.slug, periodKey: um.periodKey },
-    });
+      let transactionId: string | null = null;
+      if (um.mission.rewardCoins > 0) {
+        const coinRes = await creditCoinsTx(tx, {
+          userId,
+          amount: um.mission.rewardCoins,
+          source: "MISSION",
+          description: `Mission completed: ${um.mission.name}`,
+          idempotencyKey: `mission:${userId}:${um.id}`,
+          metadata: { missionSlug: um.mission.slug, periodKey: um.periodKey },
+        });
+        transactionId = coinRes.transactionId;
+      }
 
-    const xpRes = await awardXpAndHandleLevelUpsTx(tx, userId, um.mission.rewardXp);
-    const wallet = await tx.wallet.findUniqueOrThrow({ where: { userId } });
+      const xpRes = await awardXpAndHandleLevelUpsTx(tx, userId, um.mission.rewardXp);
+      const wallet = await tx.wallet.findUniqueOrThrow({ where: { userId } });
 
-    return {
-      userMissionId: um.id,
-      missionSlug: um.mission.slug,
-      coinsAwarded: um.mission.rewardCoins,
-      xpAwarded: um.mission.rewardXp,
-      newWalletBalance: wallet.balance,
-      leveledUp: xpRes.leveledUp,
-      newLevel: xpRes.newLevel,
-      transactionId: coinRes.transactionId,
-    };
-  });
+      return {
+        userMissionId: um.id,
+        missionSlug: um.mission.slug,
+        coinsAwarded: um.mission.rewardCoins,
+        xpAwarded: um.mission.rewardXp,
+        newWalletBalance: wallet.balance,
+        leveledUp: xpRes.leveledUp,
+        newLevel: xpRes.newLevel,
+        transactionId,
+      };
+    },
+    INTERACTIVE_TX_OPTIONS
+  );
 }

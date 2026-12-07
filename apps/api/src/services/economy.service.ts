@@ -1,5 +1,6 @@
 import { prisma, Prisma, type CurrencyTxType } from "@skyhop/database";
-import { badRequest, conflict } from "../utils/errors.js";
+import { INTERACTIVE_TX_OPTIONS } from "../utils/db.js";
+import { badRequest, conflict, notFound } from "../utils/errors.js";
 
 export interface CreditCoinsInput {
   userId: string;
@@ -136,6 +137,14 @@ export async function adminAdjustCoins(params: {
   ipAddress?: string;
 }): Promise<{ balance: number; transactionId: string }> {
   return prisma.$transaction(async (tx) => {
+    const existingWallet = await tx.wallet.findUnique({
+      where: { userId: params.targetUserId },
+      select: { userId: true },
+    });
+    if (!existingWallet) {
+      throw notFound("Target player wallet not found.", "WALLET_NOT_FOUND");
+    }
+
     const idempotencyKey = `admin_adj:${params.targetUserId}:${Date.now()}:${Math.random().toString(36).slice(2, 10)}`;
     if (params.amount > 0) {
       const res = await creditCoinsTx(tx, {
@@ -219,5 +228,5 @@ export async function adminAdjustCoins(params: {
     });
 
     return { balance: wallet.balance, transactionId: ledger.id };
-  });
+  }, INTERACTIVE_TX_OPTIONS);
 }
