@@ -439,5 +439,188 @@ describe("SKYHOP API End-to-End Integration Suite", () => {
     });
     expect(auditRes.statusCode).toBe(200);
     expect(auditRes.json().logs.some((l: { action: string }) => l.action === "ADMIN_INVALIDATE_RESULT")).toBe(true);
+
+    // Duplicate invalidation returns 409 instead of re-logging
+    const dupInvRes = await app.inject({
+      method: "POST",
+      url: `/api/admin/results/${flaggedId}/invalidate`,
+      headers: { cookie: adminCookie, "x-csrf-token": adminCsrf },
+      payload: { reason: "Duplicate attempt" },
+    });
+    expect(dupInvRes.statusCode).toBe(409);
+    expect(dupInvRes.json().error.code).toBe("ALREADY_INVALIDATED");
+
+    // Admin currency adjustment on non-existent user returns clean 404 (not 500)
+    const missingWalletRes = await app.inject({
+      method: "POST",
+      url: "/api/admin/users/nonexistent-user-id/currency",
+      headers: { cookie: adminCookie, "x-csrf-token": adminCsrf },
+      payload: { amount: 50, reason: "Missing user check" },
+    });
+    expect(missingWalletRes.statusCode).toBe(404);
+
+    // Admin cannot publish dangerous physics config (baseSpeed: 0 would cause NaN/div-by-zero)
+    const badCfgRes = await app.inject({
+      method: "POST",
+      url: "/api/admin/configurations",
+      headers: { cookie: adminCookie, "x-csrf-token": adminCsrf },
+      payload: { modeSlug: "classic", physicsConfig: { baseSpeed: 0 } },
+    });
+    expect(badCfgRes.statusCode).toBe(400);
+    expect(badCfgRes.json().error.code).toBe("VALIDATION_ERROR");
+  });
+
+  it("evaluates Daily Challenge runs atomically, awards once-per-day completion bonus, and updates daily leaderboard", async () => {
+    const dcBefore = await app.inject({
+      method: "GET",
+      url: "/api/game/daily-challenge",
+      headers: { cookie: playerCookie },
+    });
+    expect(dcBefore.statusCode).toBe(200);
+    expect(dcBefore.json().dailyChallenge.userCompletedToday).toBe(false);
+
+    // Start Daily Challenge session
+    const start1 = await app.inject({
+      method: "POST",
+      url: "/api/game/sessions/start",
+      headers: { cookie: playerCookie, "x-csrf-token": playerCsrf },
+      payload: { mode: "daily_challenge" },
+    });
+    expect(start1.statusCode).toBe(201);
+    const sess1 = start1.json().session;
+    expect(sess1.dailyChallenge).toBeTruthy();
+
+    await prisma.gameSession.update({
+      where: { id: sess1.sessionId },
+      data: { startedAt: new Date(Date.now() - 45_000) },
+    });
+
+    const replay1 = generateWinningReplay(sess1.seed, sess1.physicsConfig, sess1.dailyChallenge.targetScore + 2);
+    expect(replay1.score).toBeGreaterThanOrEqual(sess1.dailyChallenge.targetScore);
+
+    const submit1 = await app.inject({
+      method: "POST",
+      url: "/api/game/sessions/submit",
+      headers: { cookie: playerCookie, "x-csrf-token": playerCsrf },
+      payload: {
+        sessionId: sess1.sessionId,
+        flapTicks: replay1.flapTicks,
+        totalTicks: replay1.totalTicks,
+        clientClaimedScore: replay1.score,
+      },
+    });
+    expect(submit1.statusCode).toBe(200);
+    const sum1 = submit1.json().summary;
+    expect(sum1.verifiedScore).toBe(replay1.score);
+    expect(sum1.dailyChallengeCompleted).toBe(true);
+    expect(sum1.coinsBreakdown.dailyChallenge).toBe(25);
+    expect(sum1.newlyUnlockedAchievements.some((a: { slug: string }) => a.slug === "daily-challenger")).toBe(true);
+
+    // Second Daily Challenge run on same UTC day must NOT double-award completion coins
+    const start2 = await app.inject({
+      method: "POST",
+      url: "/api/game/sessions/start",
+      headers: { cookie: playerCookie, "x-csrf-token": playerCsrf },
+      payload: { mode: "daily_challenge" },
+    });
+    expect(start2.statusCode).toBe(201);
+    const sess2 = start2.json().session;
+    expect(sess2.seed).toBe(sess1.seed);
+
+    await prisma.gameSession.update({
+      where: { id: sess2.sessionId },
+      data: { startedAt: new Date(Date.now() - 45_000) },
+    });
+
+    const submit2 = await app.inject({
+      method: "POST",
+      url: "/api/game/sessions/submit",
+      headers: { cookie: playerCookie, "x-csrf-token": playerCsrf },
+      payload: {
+        sessionId: sess2.sessionId,
+        flapTicks: replay1.flapTicks,
+        totalTicks: replay1.totalTicks,
+        clientClaimedScore: replay1.score,
+      },
+    });
+    expect(submit2.statusCode).toBe(200);
+    expect(submit2.json().summary.dailyChallengeCompleted).toBe(false);
+    expect(submit2.json().summary.coinsBreakdown.dailyChallenge).toBe(0);
+
+    // Daily Challenge status & leaderboard reflect verified completion
+    const dcAfter = await app.inject({
+      method: "GET",
+      url: "/api/game/daily-challenge",
+      headers: { cookie: playerCookie },
+    });
+    expect(dcAfter.statusCode).toBe(200);
+    expect(dcAfter.json().dailyChallenge.userCompletedToday).toBe(true);
+    expect(dcAfter.json().dailyChallenge.userBestToday).toBe(replay1.score);
+
+    const dcLb = await app.inject({
+      method: "GET",
+      url: "/api/leaderboards?board=daily_challenge",
+      headers: { cookie: playerCookie },
+    });
+    expect(dcLb.statusCode).toBe(200);
+    expect(dcLb.json().entries).toHaveLength(1);
+    expect(dcLb.json().entries[0].username).toBe("AcePilot");
+    expect(dcLb.json().personalEntry.rank).toBe(1);
+
+    // Batched missions and achievements endpoints load cleanly after gameplay
+    const [missionsRes, achRes] = await Promise.all([
+      app.inject({ method: "GET", url: "/api/missions", headers: { cookie: playerCookie } }),
+      app.inject({ method: "GET", url: "/api/achievements", headers: { cookie: playerCookie } }),
+    ]);
+    expect(missionsRes.statusCode).toBe(200);
+    expect(missionsRes.json().missions).toHaveLength(6);
+    expect(achRes.statusCode).toBe(200);
+    expect(achRes.json().achievements.some((a: { slug: string; unlocked: boolean }) => a.slug === "daily-challenger" && a.unlocked)).toBe(true);
+  });
+
+  it("enforces friend privacy/block checks, pending-only rejection, and auto-lifts expired suspensions on login", async () => {
+    // Rejecting an already-accepted friend request fails with 400
+    const acceptedReq = await prisma.friendRequest.findFirstOrThrow({
+      where: { status: "ACCEPTED" },
+    });
+    const rejectAccepted = await app.inject({
+      method: "POST",
+      url: `/api/friends/requests/${acceptedReq.id}/reject`,
+      headers: { cookie: player2Cookie, "x-csrf-token": player2Csrf },
+    });
+    expect(rejectAccepted.statusCode).toBe(400);
+    expect(rejectAccepted.json().error.code).toBe("REQUEST_NOT_PENDING");
+
+    // Blocking a player prevents head-to-head stat comparison
+    const blockRes = await app.inject({
+      method: "POST",
+      url: "/api/friends/block",
+      headers: { cookie: player2Cookie, "x-csrf-token": player2Csrf },
+      payload: { username: "AcePilot" },
+    });
+    expect(blockRes.statusCode).toBe(201);
+
+    const blockedCompare = await app.inject({
+      method: "GET",
+      url: "/api/friends/compare/WingMate",
+      headers: { cookie: playerCookie },
+    });
+    expect(blockedCompare.statusCode).toBe(404);
+
+    // Expired temporary suspension auto-lifts cleanly during login
+    await prisma.user.update({
+      where: { id: playerId },
+      data: {
+        status: "SUSPENDED",
+        suspendedUntil: new Date(Date.now() - 60_000),
+      },
+    });
+    const relogin = await app.inject({
+      method: "POST",
+      url: "/api/auth/login",
+      payload: { identifier: "AcePilot", password: "Password123" },
+    });
+    expect(relogin.statusCode).toBe(200);
+    expect(relogin.json().user.status).toBe("ACTIVE");
   });
 });
