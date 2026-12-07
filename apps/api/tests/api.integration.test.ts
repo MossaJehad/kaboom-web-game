@@ -1,11 +1,12 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { prisma } from "@skyhop/database";
 import { GameSimulation } from "@skyhop/game-core";
 import type { ModePhysicsConfig } from "@skyhop/shared";
 import { seedDatabase } from "../../../packages/database/prisma/seed.js";
 import { buildApp } from "../src/app.js";
-import { clearDevOutbox } from "../src/services/mailer.js";
+import { resetEnvCache } from "../src/config/env.js";
+import { clearDevOutbox, getDevOutbox, sendMail } from "../src/services/mailer.js";
 
 // Point integration tests to isolated test database
 process.env.DATABASE_URL =
@@ -622,5 +623,170 @@ describe("SKYHOP API End-to-End Integration Suite", () => {
     });
     expect(relogin.statusCode).toBe(200);
     expect(relogin.json().user.status).toBe("ACTIVE");
+  });
+
+  it("supports 6-digit email verification & password reset OTPs with attempt lockouts and Resend HTTP transport", async () => {
+    clearDevOutbox();
+
+    // Register a new user and verify via 6-digit OTP
+    const reg = await app.inject({
+      method: "POST",
+      url: "/api/auth/register",
+      payload: {
+        email: "otppilot@example.com",
+        username: "OtpPilot",
+        password: "Password123",
+      },
+    });
+    expect(reg.statusCode).toBe(201);
+    const regBody = reg.json();
+    expect(regBody.devVerificationCode).toMatch(/^\d{6}$/);
+    expect(regBody.emailSent).toBe(true);
+    const otpCookie = extractCookieHeader(reg.headers["set-cookie"]);
+    const otpCsrf = regBody.csrfToken;
+
+    // Outbox email includes the 6-digit OTP
+    const outbox = getDevOutbox();
+    expect(outbox.some((m) => m.to === "otppilot@example.com" && m.otpCode === regBody.devVerificationCode)).toBe(true);
+
+    // 5 wrong OTP guesses trigger lockout (429 OTP_MAX_ATTEMPTS)
+    const wrongCode = regBody.devVerificationCode === "000000" ? "111111" : "000000";
+    for (let i = 0; i < 4; i++) {
+      const bad = await app.inject({
+        method: "POST",
+        url: "/api/auth/verify-email",
+        headers: { cookie: otpCookie, "x-csrf-token": otpCsrf },
+        payload: { code: wrongCode },
+      });
+      expect(bad.statusCode).toBe(400);
+      expect(bad.json().error.code).toBe("INVALID_OTP");
+    }
+    const fifth = await app.inject({
+      method: "POST",
+      url: "/api/auth/verify-email",
+      headers: { cookie: otpCookie, "x-csrf-token": otpCsrf },
+      payload: { code: wrongCode },
+    });
+    expect(fifth.statusCode).toBe(429);
+    expect(fifth.json().error.code).toBe("OTP_MAX_ATTEMPTS");
+
+    // Resend issues a fresh 6-digit OTP and verifies cleanly (even with spaces)
+    const resend = await app.inject({
+      method: "POST",
+      url: "/api/auth/resend-verification",
+      headers: { cookie: otpCookie, "x-csrf-token": otpCsrf },
+    });
+    expect(resend.statusCode).toBe(200);
+    const freshCode: string = resend.json().devVerificationCode;
+    expect(freshCode).toMatch(/^\d{6}$/);
+
+    const spacedCode = `${freshCode.slice(0, 3)} ${freshCode.slice(3)}`;
+    const verifyOk = await app.inject({
+      method: "POST",
+      url: "/api/auth/verify-email",
+      headers: { cookie: otpCookie, "x-csrf-token": otpCsrf },
+      payload: { code: spacedCode },
+    });
+    expect(verifyOk.statusCode).toBe(200);
+    expect(verifyOk.json().emailVerified).toBe(true);
+
+    // Reusing the verified OTP fails
+    const verifyReuse = await app.inject({
+      method: "POST",
+      url: "/api/auth/verify-email",
+      headers: { cookie: otpCookie, "x-csrf-token": otpCsrf },
+      payload: { code: freshCode },
+    });
+    expect(verifyReuse.statusCode).toBe(400);
+
+    // Password reset via 6-digit OTP
+    const forgot = await app.inject({
+      method: "POST",
+      url: "/api/auth/forgot-password",
+      payload: { email: "otppilot@example.com" },
+    });
+    expect(forgot.statusCode).toBe(200);
+    const resetCode: string = forgot.json().devResetCode;
+    expect(resetCode).toMatch(/^\d{6}$/);
+
+    const resetRes = await app.inject({
+      method: "POST",
+      url: "/api/auth/reset-password",
+      payload: {
+        email: "otppilot@example.com",
+        code: resetCode,
+        newPassword: "NewPassword456",
+      },
+    });
+    expect(resetRes.statusCode).toBe(200);
+
+    // Login succeeds with the new password
+    const loginNew = await app.inject({
+      method: "POST",
+      url: "/api/auth/login",
+      payload: { identifier: "OtpPilot", password: "NewPassword456" },
+    });
+    expect(loginNew.statusCode).toBe(200);
+
+    // Verify Resend HTTPS transport payload & headers without hitting external network
+    const origResendKey = process.env.RESEND_API_KEY;
+    const origEmailFrom = process.env.EMAIL_FROM;
+    const origNodeEnv = process.env.NODE_ENV;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ id: "re_test_123" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })
+    );
+
+    try {
+      process.env.RESEND_API_KEY = "re_test_key_value";
+      process.env.EMAIL_FROM = "SKYHOP Arcade <noreply@skyhop.test>";
+      resetEnvCache();
+
+      const resendResult = await sendMail({
+        to: "otppilot@example.com",
+        subject: "123456 is your code",
+        text: "Code: 123456",
+        html: "<p>123456</p>",
+        otpCode: "123456",
+        idempotencyKey: "verify-test-1",
+        kind: "VERIFY_EMAIL",
+      });
+      expect(resendResult).toEqual({
+        delivered: true,
+        provider: "resend",
+        messageId: "re_test_123",
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchSpy.mock.calls[0]!;
+      expect(url).toBe("https://api.resend.com/emails");
+      const headers = init?.headers as Record<string, string>;
+      expect(headers.Authorization).toBe("Bearer re_test_key_value");
+      expect(headers["User-Agent"]).toBe("skyhop-arcade/1.0");
+      expect(headers["Idempotency-Key"]).toBe("verify-test-1");
+
+      // Unconfigured production mode reports unconfigured without throwing
+      process.env.RESEND_API_KEY = "";
+      process.env.SMTP_HOST = "";
+      process.env.NODE_ENV = "production";
+      resetEnvCache();
+      const unconf = await sendMail({
+        to: "otppilot@example.com",
+        subject: "test",
+        text: "test",
+        html: "<p>test</p>",
+        kind: "VERIFY_EMAIL",
+      });
+      expect(unconf).toEqual({ delivered: false, provider: "unconfigured" });
+    } finally {
+      fetchSpy.mockRestore();
+      if (origResendKey === undefined) delete process.env.RESEND_API_KEY;
+      else process.env.RESEND_API_KEY = origResendKey;
+      if (origEmailFrom === undefined) delete process.env.EMAIL_FROM;
+      else process.env.EMAIL_FROM = origEmailFrom;
+      process.env.NODE_ENV = origNodeEnv ?? "test";
+      resetEnvCache();
+    }
   });
 });

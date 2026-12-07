@@ -39,6 +39,22 @@ export function hashToken(token: string): string {
   return crypto.createHash("sha256").update(token).digest("hex");
 }
 
+export function generateOtpCode(): string {
+  return crypto.randomInt(0, 1_000_000).toString().padStart(6, "0");
+}
+
+export function hashOtpCode(purpose: "verify" | "reset", userId: string, code: string): string {
+  return hashToken(`skyhop-otp:${purpose}:${userId}:${code}`);
+}
+
+export function safeEqualHex(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  const bufA = Buffer.from(a, "hex");
+  const bufB = Buffer.from(b, "hex");
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 export function getUtcDateKey(date: Date = new Date()): string {
   return date.toISOString().slice(0, 10);
 }
