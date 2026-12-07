@@ -766,6 +766,105 @@ describe("SKYHOP API End-to-End Integration Suite", () => {
       expect(headers["User-Agent"]).toBe("skyhop-arcade/1.0");
       expect(headers["Idempotency-Key"]).toBe("verify-test-1");
 
+      // Resend 403 sandbox restriction maps cleanly to 502 EMAIL_DOMAIN_UNVERIFIED (not 500)
+      process.env.RESEND_API_KEY = "re_test_key_value";
+      process.env.SMTP_HOST = "";
+      process.env.NODE_ENV = "test";
+      resetEnvCache();
+      fetchSpy.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            statusCode: 403,
+            name: "validation_error",
+            message:
+              "You can only send testing emails to your own email address (owner@example.com). To send emails to other recipients, please verify a domain at resend.com/domains.",
+          }),
+          { status: 403, headers: { "content-type": "application/json" } }
+        )
+      );
+
+      const sandboxUser = await app.inject({
+        method: "POST",
+        url: "/api/auth/register",
+        payload: {
+          email: "otheruser@example.com",
+          username: "SandboxPilot",
+          password: "Password123",
+        },
+      });
+      expect(sandboxUser.statusCode).toBe(201);
+      expect(sandboxUser.json().emailSent).toBe(false);
+      expect(sandboxUser.json().emailError).toMatch(/verify a custom domain/i);
+
+      const sbCookie = extractCookieHeader(sandboxUser.headers["set-cookie"]);
+      const sbCsrf = sandboxUser.json().csrfToken;
+
+      // Verification status reports ready (unsent token was cleaned up so no false cooldown)
+      const statusRes = await app.inject({
+        method: "GET",
+        url: "/api/auth/verification-status",
+        headers: { cookie: sbCookie },
+      });
+      expect(statusRes.statusCode).toBe(200);
+      expect(statusRes.json().emailVerified).toBe(false);
+      expect(statusRes.json().resendCooldownSeconds).toBe(0);
+
+      // Resending while Resend returns 403 sandbox error returns 502 EMAIL_DOMAIN_UNVERIFIED (never 500)
+      fetchSpy.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            statusCode: 403,
+            name: "validation_error",
+            message: "You can only send testing emails to your own email address.",
+          }),
+          { status: 403, headers: { "content-type": "application/json" } }
+        )
+      );
+      const resendFail = await app.inject({
+        method: "POST",
+        url: "/api/auth/resend-verification",
+        headers: { cookie: sbCookie, "x-csrf-token": sbCsrf },
+      });
+      expect(resendFail.statusCode).toBe(502);
+      expect(resendFail.json().error.code).toBe("EMAIL_DOMAIN_UNVERIFIED");
+
+      // After a successful send in non-test mode, status reports cooldown and early resend returns 429 + Retry-After
+      process.env.NODE_ENV = "development";
+      resetEnvCache();
+      fetchSpy.mockResolvedValueOnce(
+        new Response(JSON.stringify({ id: "re_ok_cooldown" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
+      );
+      const resendOk = await app.inject({
+        method: "POST",
+        url: "/api/auth/resend-verification",
+        headers: { cookie: sbCookie, "x-csrf-token": sbCsrf },
+      });
+      expect(resendOk.statusCode).toBe(200);
+      expect(resendOk.json().emailSent).toBe(true);
+      expect(resendOk.json().cooldownSeconds).toBe(60);
+
+      const cooldownStatus = await app.inject({
+        method: "GET",
+        url: "/api/auth/verification-status",
+        headers: { cookie: sbCookie },
+      });
+      expect(cooldownStatus.statusCode).toBe(200);
+      expect(cooldownStatus.json().resendCooldownSeconds).toBeGreaterThan(0);
+      expect(cooldownStatus.json().resendCooldownSeconds).toBeLessThanOrEqual(60);
+
+      const tooSoon = await app.inject({
+        method: "POST",
+        url: "/api/auth/resend-verification",
+        headers: { cookie: sbCookie, "x-csrf-token": sbCsrf },
+      });
+      expect(tooSoon.statusCode).toBe(429);
+      expect(tooSoon.json().error.code).toBe("RESEND_COOLDOWN");
+      expect(tooSoon.json().error.details.retryAfterSeconds).toBeGreaterThan(0);
+      expect(Number(tooSoon.headers["retry-after"])).toBeGreaterThan(0);
+
       // Unconfigured production mode reports unconfigured without throwing
       process.env.RESEND_API_KEY = "";
       process.env.SMTP_HOST = "";

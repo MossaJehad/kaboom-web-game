@@ -5,6 +5,50 @@ import { apiRequest, ApiClientError } from "../api/client.js";
 import { Layout } from "../components/Layout.js";
 import { useApp } from "../store/AppContext.js";
 
+function readCooldownRemaining(storageKey: string): number {
+  if (typeof window === "undefined") return 0;
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    if (!raw) return 0;
+    const untilMs = Number(raw);
+    if (!Number.isFinite(untilMs)) return 0;
+    const remaining = Math.ceil((untilMs - Date.now()) / 1000);
+    if (remaining <= 0) {
+      window.localStorage.removeItem(storageKey);
+      return 0;
+    }
+    return remaining;
+  } catch {
+    return 0;
+  }
+}
+
+function writeCooldownSeconds(storageKey: string, seconds: number): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (seconds <= 0) {
+      window.localStorage.removeItem(storageKey);
+    } else {
+      window.localStorage.setItem(storageKey, String(Date.now() + seconds * 1000));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function extractRetryAfterSeconds(err: ApiClientError): number | null {
+  const details = err.details as { retryAfterSeconds?: unknown } | undefined;
+  if (typeof details?.retryAfterSeconds === "number" && details.retryAfterSeconds > 0) {
+    return Math.ceil(details.retryAfterSeconds);
+  }
+  const match = err.message.match(/wait\s+(\d+)\s*s/i);
+  if (match) {
+    const parsed = Number(match[1]);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return null;
+}
+
 export function LoginPage() {
   const { setUserDirect, pushToast } = useApp();
   const navigate = useNavigate();
@@ -120,6 +164,8 @@ export function RegisterPage() {
         csrfToken: string;
         emailSent?: boolean;
         emailProviderConfigured?: boolean;
+        resendCooldownSeconds?: number;
+        emailError?: string;
         devVerificationToken?: string;
         devVerificationCode?: string;
       }>("/api/auth/register", {
@@ -138,10 +184,15 @@ export function RegisterPage() {
         },
       });
       setUserDirect(res.user, res.csrfToken);
+      if (res.resendCooldownSeconds && res.resendCooldownSeconds > 0) {
+        writeCooldownSeconds(`skyhop_verify_resend_until_${res.user.id}`, res.resendCooldownSeconds);
+      }
       pushToast("Account created! +100 Welcome Coins awarded.", "success");
       const navState = {
         emailSent: res.emailSent,
         emailProviderConfigured: res.emailProviderConfigured,
+        resendCooldownSeconds: res.resendCooldownSeconds,
+        emailError: res.emailError,
         devCode: res.devVerificationCode,
       };
       if (res.devVerificationCode) {
@@ -261,6 +312,8 @@ export function RegisterPage() {
 interface VerifyRouteState {
   emailSent?: boolean;
   emailProviderConfigured?: boolean;
+  resendCooldownSeconds?: number;
+  emailError?: string;
   devCode?: string;
 }
 
@@ -270,18 +323,29 @@ export function VerifyEmailPage() {
   const routeState = (location.state as VerifyRouteState | null) ?? null;
   const { user, refreshUser, pushToast } = useApp();
 
+  const cooldownStorageKey = user ? `skyhop_verify_resend_until_${user.id}` : "skyhop_verify_resend_until";
   const paramToken = searchParams.get("token") ?? "";
   const [codeOrToken, setCodeOrToken] = useState(paramToken || routeState?.devCode || "");
   const [email, setEmail] = useState(user?.email ?? "");
-  const [status, setStatus] = useState<"idle" | "verifying" | "verified" | "error">("idle");
-  const [message, setMessage] = useState("");
+  const [status, setStatus] = useState<"idle" | "verifying" | "verified" | "error">(
+    routeState?.emailError ? "error" : "idle"
+  );
+  const [message, setMessage] = useState(routeState?.emailError ?? "");
   const [providerUnconfigured, setProviderUnconfigured] = useState(
     routeState?.emailProviderConfigured === false
   );
-  const [resendCooldown, setResendCooldown] = useState(0);
+  const [resendCooldown, setResendCooldown] = useState(() =>
+    Math.max(routeState?.resendCooldownSeconds ?? 0, readCooldownRemaining(cooldownStorageKey))
+  );
   const [resending, setResending] = useState(false);
 
   const isSixDigitCode = (val: string) => /^\d{6}$/.test(val.replace(/\s+/g, ""));
+
+  const applyCooldown = (seconds: number) => {
+    const clamped = Math.max(0, Math.ceil(seconds));
+    setResendCooldown(clamped);
+    writeCooldownSeconds(cooldownStorageKey, clamped);
+  };
 
   const submitVerify = async (rawInput: string) => {
     const trimmed = rawInput.trim();
@@ -299,6 +363,7 @@ export function VerifyEmailPage() {
       await apiRequest("/api/auth/verify-email", { method: "POST", body: payload });
       setStatus("verified");
       setMessage("Email verified successfully! Your account is ready for full competitive play.");
+      writeCooldownSeconds(cooldownStorageKey, 0);
       await refreshUser();
       pushToast("Email verified!", "success");
     } catch (err) {
@@ -314,16 +379,59 @@ export function VerifyEmailPage() {
     }
   }, [searchParams]);
 
+  // Sync authoritative resend cooldown & provider state from server on mount/reload
   useEffect(() => {
-    if (resendCooldown <= 0) return;
+    if (!user || user.emailVerified) return;
+    let cancelled = false;
+    const stored = readCooldownRemaining(`skyhop_verify_resend_until_${user.id}`);
+    if (stored > 0) {
+      setResendCooldown((prev) => Math.max(prev, stored));
+    }
+
+    apiRequest<{
+      emailVerified: boolean;
+      emailProviderConfigured: boolean;
+      resendCooldownSeconds: number;
+    }>("/api/auth/verification-status")
+      .then((res) => {
+        if (cancelled) return;
+        if (!res.emailProviderConfigured) {
+          setProviderUnconfigured(true);
+        }
+        if (res.resendCooldownSeconds > 0) {
+          setResendCooldown(res.resendCooldownSeconds);
+          writeCooldownSeconds(`skyhop_verify_resend_until_${user.id}`, res.resendCooldownSeconds);
+        }
+      })
+      .catch(() => {
+        // non-fatal; local cooldown fallback still works
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
+
+  const isCoolingDown = resendCooldown > 0;
+  useEffect(() => {
+    if (!isCoolingDown) return;
     const timer = window.setInterval(() => {
-      setResendCooldown((prev) => Math.max(0, prev - 1));
+      setResendCooldown((prev) => {
+        const next = Math.max(0, prev - 1);
+        if (next === 0) {
+          writeCooldownSeconds(cooldownStorageKey, 0);
+        }
+        return next;
+      });
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [resendCooldown]);
+  }, [isCoolingDown, cooldownStorageKey]);
 
   const handleResend = async () => {
+    if (resending || resendCooldown > 0) return;
     setResending(true);
+    setStatus("idle");
+    setMessage("");
     try {
       const res = await apiRequest<{
         emailSent?: boolean;
@@ -344,11 +452,24 @@ export function VerifyEmailPage() {
         pushToast("Outbound email provider is not configured on the server yet.", "warning");
       } else {
         setProviderUnconfigured(false);
-        setResendCooldown(res.cooldownSeconds ?? 60);
+        applyCooldown(res.cooldownSeconds ?? 60);
         pushToast("New 6-digit verification code sent to your email!", "success");
       }
     } catch (err) {
-      pushToast(err instanceof ApiClientError ? err.message : "Could not resend verification code.", "error");
+      if (err instanceof ApiClientError) {
+        const retrySec = extractRetryAfterSeconds(err);
+        if (err.code === "RESEND_COOLDOWN" && retrySec) {
+          applyCooldown(retrySec);
+        }
+        setStatus("error");
+        setMessage(err.message);
+        pushToast(err.message, "error");
+      } else {
+        const fallbackMsg = "Could not resend verification code.";
+        setStatus("error");
+        setMessage(fallbackMsg);
+        pushToast(fallbackMsg, "error");
+      }
     } finally {
       setResending(false);
     }
@@ -446,18 +567,26 @@ export function VerifyEmailPage() {
               </button>
             </form>
             {user && (
-              <button
-                type="button"
-                disabled={resending || resendCooldown > 0}
-                onClick={() => void handleResend()}
-                className="pixel-btn pixel-btn-secondary text-xs w-full"
-              >
-                {resending
-                  ? "SENDING CODE..."
-                  : resendCooldown > 0
-                    ? `Resend Code in ${resendCooldown}s`
-                    : "Resend 6-Digit Code"}
-              </button>
+              <div className="space-y-1.5">
+                <button
+                  type="button"
+                  data-testid="resend-verification-btn"
+                  disabled={resending || resendCooldown > 0}
+                  onClick={() => void handleResend()}
+                  className="pixel-btn pixel-btn-secondary text-xs w-full disabled:opacity-60 disabled:cursor-not-allowed"
+                >
+                  {resending
+                    ? "SENDING CODE..."
+                    : resendCooldown > 0
+                      ? `WAIT ${resendCooldown}s TO RESEND CODE`
+                      : "Resend 6-Digit Code"}
+                </button>
+                {resendCooldown > 0 && (
+                  <p className="text-[11px] text-center text-[#b8c2dc]" aria-live="polite">
+                    You can request a new verification code in <strong>{resendCooldown}s</strong>.
+                  </p>
+                )}
+              </div>
             )}
           </>
         )}
@@ -467,6 +596,7 @@ export function VerifyEmailPage() {
 }
 
 export function ForgotPasswordPage() {
+  const RESET_COOLDOWN_KEY = "skyhop_reset_resend_until";
   const [email, setEmail] = useState("");
   const [sentMessage, setSentMessage] = useState<string | null>(null);
   const [devToken, setDevToken] = useState<string | null>(null);
@@ -474,9 +604,24 @@ export function ForgotPasswordPage() {
   const [providerUnconfigured, setProviderUnconfigured] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [cooldown, setCooldown] = useState(() => readCooldownRemaining(RESET_COOLDOWN_KEY));
+
+  const isResetCoolingDown = cooldown > 0;
+  useEffect(() => {
+    if (!isResetCoolingDown) return;
+    const timer = window.setInterval(() => {
+      setCooldown((prev) => {
+        const next = Math.max(0, prev - 1);
+        if (next === 0) writeCooldownSeconds(RESET_COOLDOWN_KEY, 0);
+        return next;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isResetCoolingDown]);
 
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading || cooldown > 0) return;
     setError(null);
     setLoading(true);
     try {
@@ -493,6 +638,10 @@ export function ForgotPasswordPage() {
       setProviderUnconfigured(res.emailProviderConfigured === false);
       setDevToken(res.devResetToken ?? null);
       setDevCode(res.devResetCode ?? null);
+      if (res.emailProviderConfigured !== false) {
+        setCooldown(60);
+        writeCooldownSeconds(RESET_COOLDOWN_KEY, 60);
+      }
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : "Could not send password reset code.");
     } finally {
@@ -555,8 +704,12 @@ export function ForgotPasswordPage() {
             onChange={(e) => setEmail(e.target.value)}
             className="pixel-input text-xs"
           />
-          <button type="submit" disabled={loading} className="pixel-btn pixel-btn-primary text-xs w-full">
-            {loading ? "SENDING..." : "SEND RESET CODE"}
+          <button
+            type="submit"
+            disabled={loading || cooldown > 0}
+            className="pixel-btn pixel-btn-primary text-xs w-full disabled:opacity-60 disabled:cursor-not-allowed"
+          >
+            {loading ? "SENDING..." : cooldown > 0 ? `WAIT ${cooldown}s TO RESEND` : "SEND RESET CODE"}
           </button>
         </form>
       </div>
