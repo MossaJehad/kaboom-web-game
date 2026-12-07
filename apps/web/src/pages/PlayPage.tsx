@@ -64,6 +64,7 @@ export function PlayPage() {
 
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const adapterRef = useRef<IGameEngineAdapter | null>(null);
+  const prepareRequestIdRef = useRef(0);
 
   const [gameState, setGameState] = useState<GameState>("LOADING");
   const [score, setScore] = useState(0);
@@ -71,24 +72,33 @@ export function PlayPage() {
   const [fps, setFps] = useState(60);
   const [musicOn, setMusicOn] = useState(false);
   const [isVerifiedMode, setIsVerifiedMode] = useState(false);
+  const [activeAllowPause, setActiveAllowPause] = useState(DEFAULT_MODE_CONFIGS[mode].allowPause);
+  const [dailyMeta, setDailyMeta] = useState<{
+    targetScore: number;
+    challengeDate: string;
+    sceneSlug: string;
+  } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [canRetrySubmit, setCanRetrySubmit] = useState(false);
   const [lastOutcome, setLastOutcome] = useState<EngineRunOutcome | null>(null);
   const [summary, setSummary] = useState<SessionRewardSummaryDTO | null>(null);
   const [sessionPreparing, setSessionPreparing] = useState(false);
-
-  const modeConfig = DEFAULT_MODE_CONFIGS[mode];
 
   // Prepare either a server-backed verified session (logged-in & online) or local practice session
   const prepareNewSession = useCallback(
     async (withCountdown = false) => {
       const adapter = adapterRef.current;
       if (!adapter) return;
+      const reqId = ++prepareRequestIdRef.current;
       setSessionPreparing(true);
       setSubmitError(null);
+      setCanRetrySubmit(false);
       setSummary(null);
       setLastOutcome(null);
+      setDailyMeta(null);
       setScore(0);
+      setActiveAllowPause(DEFAULT_MODE_CONFIGS[mode].allowPause);
 
       if (user && isOnline) {
         try {
@@ -96,7 +106,12 @@ export function PlayPage() {
             method: "POST",
             body: { mode },
           });
+          if (reqId !== prepareRequestIdRef.current || adapterRef.current !== adapter) {
+            return;
+          }
           setIsVerifiedMode(true);
+          setActiveAllowPause(res.session.physicsConfig.allowPause);
+          setDailyMeta(res.session.dailyChallenge);
           adapter.prepareSession({
             sessionId: res.session.sessionId,
             mode,
@@ -107,13 +122,21 @@ export function PlayPage() {
           setSessionPreparing(false);
           return;
         } catch (err) {
+          if (reqId !== prepareRequestIdRef.current || adapterRef.current !== adapter) {
+            return;
+          }
           const msg = err instanceof ApiClientError ? err.message : "Could not start ranked session.";
           pushToast(`${msg} Falling back to local practice.`, "warning");
         }
       }
 
+      if (reqId !== prepareRequestIdRef.current || adapterRef.current !== adapter) {
+        return;
+      }
+
       // Guest or offline practice run
       setIsVerifiedMode(false);
+      setActiveAllowPause(DEFAULT_MODE_CONFIGS[mode].allowPause);
       adapter.prepareSession({
         sessionId: null,
         mode,
@@ -126,20 +149,15 @@ export function PlayPage() {
     [user, isOnline, mode, pushToast]
   );
 
-  // Submit verified replay to backend on game completion
-  const handleRunFinished = useCallback(
+  const prepareNewSessionRef = useRef(prepareNewSession);
+  prepareNewSessionRef.current = prepareNewSession;
+
+  const submitVerifiedOutcome = useCallback(
     async (outcome: EngineRunOutcome) => {
-      setLastOutcome(outcome);
-      void audioManager.playSfx("hit");
-      window.setTimeout(() => void audioManager.playSfx("die"), 120);
-
-      if (!outcome.sessionId || !user) {
-        recordGuestRun(outcome.mode, outcome.score);
-        return;
-      }
-
+      if (!outcome.sessionId || !user) return;
       setSubmitting(true);
       setSubmitError(null);
+      setCanRetrySubmit(false);
       try {
         const res = await apiRequest<{ summary: SessionRewardSummaryDTO }>("/api/game/sessions/submit", {
           method: "POST",
@@ -167,18 +185,40 @@ export function PlayPage() {
             "success"
           );
         }
+        if (res.summary.dailyChallengeCompleted) {
+          pushToast("Daily Challenge Completed! Bonus rewards credited.", "success");
+        }
         void refreshUser();
       } catch (err) {
-        const msg =
-          err instanceof ApiClientError
-            ? err.message
-            : "Connection lost while verifying score. Practice freely and try again when back online.";
+        const isApiErr = err instanceof ApiClientError;
+        const retryable = !isApiErr || err.status === 0 || err.status >= 500;
+        const msg = isApiErr
+          ? err.message
+          : "Connection lost while verifying score. Practice freely and try again when back online.";
         setSubmitError(msg);
+        setCanRetrySubmit(retryable);
       } finally {
         setSubmitting(false);
       }
     },
-    [user, recordGuestRun, updateWalletBalanceLocal, pushToast, refreshUser]
+    [user, updateWalletBalanceLocal, pushToast, refreshUser]
+  );
+
+  // Submit verified replay to backend on game completion
+  const handleRunFinished = useCallback(
+    async (outcome: EngineRunOutcome) => {
+      setLastOutcome(outcome);
+      void audioManager.playSfx("hit");
+      window.setTimeout(() => void audioManager.playSfx("die"), 120);
+
+      if (!outcome.sessionId || !user) {
+        recordGuestRun(outcome.mode, outcome.score);
+        return;
+      }
+
+      await submitVerifiedOutcome(outcome);
+    },
+    [user, recordGuestRun, submitVerifiedOutcome]
   );
 
   const handleRunFinishedRef = useRef(handleRunFinished);
@@ -222,7 +262,7 @@ export function PlayPage() {
       })
       .then(() => {
         if (!cancelled) {
-          void prepareNewSession(false);
+          void prepareNewSessionRef.current(false);
         }
       });
 
@@ -306,6 +346,11 @@ export function PlayPage() {
             >
               {isVerifiedMode ? "RANKED" : "PRACTICE"}
             </span>
+            {mode === "daily_challenge" && dailyMeta && (
+              <span className="px-2 py-1 bg-[#181329] border-2 border-[#120e1d] text-[10px] font-bold text-[#f7bd3b]">
+                GOAL: {dailyMeta.targetScore}
+              </span>
+            )}
             {activeSettings.showFps && (
               <span className="px-1.5 py-1 bg-[#181329] border-2 border-[#120e1d] text-[10px] text-[#46b5f6]">
                 {fps} FPS
@@ -326,7 +371,7 @@ export function PlayPage() {
               />
               {musicOn ? "BGM: ON" : "BGM: OFF"}
             </button>
-            {modeConfig.allowPause && (gameState === "PLAYING" || gameState === "PAUSED") && (
+            {activeAllowPause && (gameState === "PLAYING" || gameState === "PAUSED") && (
               <button
                 type="button"
                 data-testid="pause-toggle-btn"
@@ -491,6 +536,11 @@ export function PlayPage() {
                       NEW PERSONAL RECORD!
                     </span>
                   )}
+                  {summary?.dailyChallengeCompleted && (
+                    <span className="inline-flex items-center gap-1 mt-1.5 ml-1 px-2 py-0.5 text-[10px] font-bold bg-[#f5b935] text-[#121629]">
+                      DAILY CHALLENGE CLEARED!
+                    </span>
+                  )}
                 </div>
 
                 {/* Score Grid */}
@@ -515,7 +565,9 @@ export function PlayPage() {
                       {user
                         ? submitting
                           ? "..."
-                          : `+${summary?.coinsBreakdown.total ?? 0}`
+                          : submitError
+                            ? "--"
+                            : `+${summary?.coinsBreakdown.total ?? 0}`
                         : (guestState.bestScores[mode] ?? 0)}
                     </div>
                   </div>
@@ -529,8 +581,18 @@ export function PlayPage() {
                 )}
 
                 {submitError && (
-                  <div className="p-2.5 bg-[#941f27]/80 border-2 border-[#0a0d1a] text-[11px] text-white">
-                    {submitError}
+                  <div className="p-2.5 bg-[#941f27]/80 border-2 border-[#0a0d1a] text-[11px] text-white space-y-2">
+                    <p>{submitError}</p>
+                    {canRetrySubmit && lastOutcome?.sessionId && (
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={() => void submitVerifiedOutcome(lastOutcome)}
+                        className="pixel-btn pixel-btn-primary text-[10px] w-full py-1.5"
+                      >
+                        {submitting ? "RETRYING..." : "RETRY VERIFICATION"}
+                      </button>
+                    )}
                   </div>
                 )}
 
@@ -593,6 +655,7 @@ export function PlayPage() {
                   <button
                     type="button"
                     data-testid="instant-restart-btn"
+                    disabled={sessionPreparing || submitting}
                     onClick={() => void handleInstantRestart(false)}
                     className="pixel-btn pixel-btn-green text-xs col-span-2 py-2.5"
                   >

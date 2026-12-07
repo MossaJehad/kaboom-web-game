@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { apiRequest } from "../api/client.js";
+import { apiRequest, ApiClientError } from "../api/client.js";
 import { Layout } from "../components/Layout.js";
 import { LoadingScreen } from "../components/LoadingScreen.js";
 import { useApp } from "../store/AppContext.js";
@@ -35,6 +35,7 @@ export function WalletPage() {
   const [filter, setFilter] = useState<"all" | "rewards" | "purchases">("all");
   const [page, setPage] = useState(1);
   const [data, setData] = useState<WalletResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   const userId = user?.id ?? null;
@@ -45,11 +46,14 @@ export function WalletPage() {
       return;
     }
     setLoading(true);
+    setError(null);
     try {
       const res = await apiRequest<WalletResponse>(
         `/api/economy/transactions?filter=${filter}&page=${page}&pageSize=25`
       );
       setData(res);
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : "Failed to load wallet ledger.");
     } finally {
       setLoading(false);
     }
@@ -84,8 +88,16 @@ export function WalletPage() {
           <Link to="/shop" className="pixel-btn pixel-btn-primary text-xs">Spend in Shop</Link>
         </div>
 
-        {loading || !data ? (
+        {loading ? (
           <LoadingScreen label="LOADING COIN LEDGER..." />
+        ) : error || !data ? (
+          <div className="pixel-panel p-8 text-center space-y-3">
+            <h2 className="font-arcade-title text-sm text-[#e84545]">FAILED TO LOAD WALLET</h2>
+            <p className="text-xs text-[#b8c2dc]">{error || "Could not fetch your coin ledger."}</p>
+            <button type="button" onClick={() => void load()} className="pixel-btn pixel-btn-primary text-xs">
+              Retry
+            </button>
+          </div>
         ) : (
           <>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">

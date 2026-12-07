@@ -42,6 +42,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       if (
         allowedOrigins.includes(origin) ||
         (process.env.VERCEL_URL && origin === `https://${process.env.VERCEL_URL}`) ||
+        (process.env.VERCEL_BRANCH_URL && origin === `https://${process.env.VERCEL_BRANCH_URL}`) ||
         (process.env.VERCEL_PROJECT_PRODUCTION_URL &&
           origin === `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`)
       ) {

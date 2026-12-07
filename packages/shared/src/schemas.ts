@@ -170,11 +170,61 @@ export const adminDailyChallengeSchema = z.object({
   sceneSlug: z.string().min(1).max(80).optional(),
 });
 
+const physicsConfigPatchSchema = z
+  .object({
+    gravity: z.number().finite().min(200).max(4000).optional(),
+    flapVelocity: z.number().finite().min(-1200).max(-50).optional(),
+    maxFallSpeed: z.number().finite().min(100).max(2000).optional(),
+    baseSpeed: z.number().finite().min(40).max(600).optional(),
+    maxSpeed: z.number().finite().min(40).max(800).optional(),
+    speedIncrementPerScore: z.number().finite().min(0).max(50).optional(),
+    baseGap: z.number().finite().min(60).max(320).optional(),
+    minGap: z.number().finite().min(50).max(300).optional(),
+    gapDecrementPerScore: z.number().finite().min(0).max(20).optional(),
+    obstacleSpacing: z.number().finite().min(100).max(600).optional(),
+    firstObstacleX: z.number().finite().min(200).max(900).optional(),
+    minGapCenterY: z.number().finite().min(60).max(420).optional(),
+    maxGapCenterY: z.number().finite().min(100).max(460).optional(),
+    maxDeltaYFactor: z.number().finite().min(0.1).max(2).optional(),
+    minFlapIntervalTicks: z.number().int().min(1).max(30).optional(),
+    allowPause: z.boolean().optional(),
+    isRanked: z.boolean().optional(),
+  })
+  .strict();
+
+const economyConfigPatchSchema = z
+  .object({
+    newAccountCoins: z.number().int().min(0).max(10000).optional(),
+    obstaclesPerCoin: z.number().int().min(1).max(100).optional(),
+    firstGameOfDayCoins: z.number().int().min(0).max(1000).optional(),
+    dailyChallengeCompletionCoins: z.number().int().min(0).max(5000).optional(),
+    dailyChallengeTargetScore: z.number().int().min(1).max(500).optional(),
+    newPersonalRecordCoins: z.number().int().min(0).max(1000).optional(),
+    minScoreForPrBonus: z.number().int().min(1).max(500).optional(),
+    maxPrBonusesPerDayPerMode: z.number().int().min(0).max(100).optional(),
+    dailyObstacleCoinCap: z.number().int().min(0).max(50000).optional(),
+    minFirstGameScore: z.number().int().min(0).max(100).optional(),
+    minFirstGameDurationMs: z.number().int().min(0).max(600000).optional(),
+  })
+  .strict();
+
+const antiCheatConfigPatchSchema = z
+  .object({
+    maxReplayFlaps: z.number().int().min(100).max(100000).optional(),
+    maxSessionTicks: z.number().int().min(600).max(60 * 60 * 60 * 2).optional(),
+    sessionTtlMinutes: z.number().int().min(5).max(360).optional(),
+    wallClockToleranceSec: z.number().finite().min(0.5).max(30).optional(),
+    minWallClockFactor: z.number().finite().min(0.5).max(1).optional(),
+    roboticIntervalStdDevThreshold: z.number().finite().min(0).max(10).optional(),
+    roboticMinFlapsCheck: z.number().int().min(10).max(500).optional(),
+  })
+  .strict();
+
 export const adminGameConfigSchema = z.object({
   modeSlug: z.enum(GAME_MODE_SLUGS),
-  physicsConfig: z.record(z.unknown()),
-  economyConfig: z.record(z.unknown()).optional(),
-  antiCheatConfig: z.record(z.unknown()).optional(),
+  physicsConfig: physicsConfigPatchSchema,
+  economyConfig: economyConfigPatchSchema.optional(),
+  antiCheatConfig: antiCheatConfigPatchSchema.optional(),
   notes: z.string().max(300).optional(),
 });
 

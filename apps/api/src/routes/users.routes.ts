@@ -45,6 +45,11 @@ export async function usersRoutes(fastify: FastifyInstance): Promise<void> {
         userId: auth.user.id,
         displayName: body.displayName ?? auth.user.username,
         bio: body.bio ?? "",
+        title: body.title || null,
+        isPublic: body.isPublic ?? true,
+        showStats: body.showStats ?? true,
+        showCosmetics: body.showCosmetics ?? true,
+        showFriends: body.showFriends ?? true,
       },
     });
 

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import type { LeaderboardEntryDTO } from "@skyhop/shared";
-import { apiRequest } from "../api/client.js";
+import { apiRequest, ApiClientError } from "../api/client.js";
 import { audioManager } from "../audio/audioManager.js";
 import { Layout } from "../components/Layout.js";
 import { LoadingScreen } from "../components/LoadingScreen.js";
@@ -37,10 +37,20 @@ export function LeaderboardsPage() {
   const [submittedSearch, setSubmittedSearch] = useState("");
   const [page, setPage] = useState(1);
   const [data, setData] = useState<LeaderboardResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    const paramBoard = searchParams.get("board");
+    if (paramBoard && paramBoard !== board && BOARDS.some((b) => b.id === paramBoard)) {
+      setBoard(paramBoard);
+      setPage(1);
+    }
+  }, [searchParams, board]);
 
   const fetchBoard = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
       const params = new URLSearchParams({
         board,
@@ -52,6 +62,8 @@ export function LeaderboardsPage() {
       }
       const res = await apiRequest<LeaderboardResponse>(`/api/leaderboards?${params.toString()}`);
       setData(res);
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : "Failed to load leaderboards.");
     } finally {
       setLoading(false);
     }
@@ -149,6 +161,14 @@ export function LeaderboardsPage() {
         {/* Standings Table */}
         {loading ? (
           <LoadingScreen label="LOADING RANKINGS..." />
+        ) : error ? (
+          <div className="pixel-panel p-8 text-center space-y-3">
+            <h2 className="font-arcade-title text-sm text-[#e84545]">FAILED TO LOAD RANKINGS</h2>
+            <p className="text-xs text-[#b8c2dc]">{error}</p>
+            <button type="button" onClick={() => void fetchBoard()} className="pixel-btn pixel-btn-primary text-xs">
+              Retry
+            </button>
+          </div>
         ) : !data || data.entries.length === 0 ? (
           <div className="pixel-panel p-10 text-center space-y-3" data-testid="leaderboard-empty">
             <h2 className="font-arcade-title text-sm text-[#f5b935]">NO VERIFIED SCORES YET</h2>

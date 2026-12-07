@@ -2,6 +2,8 @@
 
 # SKYHOP Arcade
 
+🌐 [English (الإنجليزية)](README.md) | **العربية**
+
 لعبة ويب ريترو بأسلوب البكسل آرت مستوحاة من Flappy Bird، مبنية بجودة إنتاجية باستخدام **Kaboom.js 3000.1.17** و **React 19** و **Vite** و **Tailwind CSS** و **Fastify** و **PostgreSQL** و **Prisma** و **TypeScript (الوضع الصارم)** ضمن مستودع أحادي (Monorepo) يعتمد على `pnpm`.
 
 ## أبرز المميزات

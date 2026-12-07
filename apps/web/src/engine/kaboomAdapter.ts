@@ -217,6 +217,11 @@ export class KaboomGameAdapter implements IGameEngineAdapter {
     this.initEnvParticles(this.getActiveSceneConfig());
     await this.loadCosmetics(this.loadout);
 
+    // Abort registration if unmounted (e.g. React StrictMode or fast navigation) while assets were loading
+    if (!this.mounted || this.k !== k) {
+      return;
+    }
+
     // Register Kaboom update & render hooks
     const updateCtrl = k.onUpdate(() => {
       this.onFrameUpdate(k.dt());
@@ -282,7 +287,6 @@ export class KaboomGameAdapter implements IGameEngineAdapter {
       () => canvas.removeEventListener("pointerdown", onPointerDown)
     );
 
-    this.fsm.transition("READY");
     this.events.onAssetsLoaded?.();
   }
 
@@ -415,6 +419,9 @@ export class KaboomGameAdapter implements IGameEngineAdapter {
   }
 
   triggerFlap(): void {
+    if (this.fsm.state === "LOADING" || this.fsm.state === "RESTARTING") {
+      return;
+    }
     if (!this.sim) {
       this.prepareSession({
         sessionId: null,

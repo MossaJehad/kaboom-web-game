@@ -89,6 +89,17 @@ test.describe("SKYHOP Complete End-to-End Player Journey", () => {
     await page.getByTestId("instant-restart-btn").click();
     await expect(stage).toHaveAttribute("data-game-state", "READY");
 
+    // 6b. Play Daily Challenge and verify server evaluation completes cleanly without crashing!
+    await page.goto("/play/daily_challenge");
+    await expect(stage).toHaveAttribute("data-game-state", "READY");
+    await page.getByTestId("tap-to-fly-btn").click();
+    await expect(stage).toHaveAttribute("data-game-state", "PLAYING");
+    await page.waitForTimeout(450);
+    await page.keyboard.press("Space");
+    await expect(page.getByTestId("results-overlay")).toBeVisible({ timeout: 25_000 });
+    await expect(page.getByText(/XP Gained:/)).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId("results-verified-score")).toBeVisible();
+
     // Verify unauthorized access to Admin API is strictly forbidden for normal player
     const forbiddenAdmin = await page.evaluate(async () => {
       const r = await fetch("/api/admin/analytics", { credentials: "include" });

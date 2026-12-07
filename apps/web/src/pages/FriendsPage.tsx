@@ -57,6 +57,7 @@ export function FriendsPage() {
   const { user, pushToast } = useApp();
   const [searchParams] = useSearchParams();
   const [data, setData] = useState<FriendsPayload | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchPlayer[]>([]);
@@ -70,9 +71,12 @@ export function FriendsPage() {
       return;
     }
     setLoading(true);
+    setError(null);
     try {
       const res = await apiRequest<FriendsPayload>("/api/friends");
       setData(res);
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : "Failed to load friends list.");
     } finally {
       setLoading(false);
     }
@@ -106,10 +110,14 @@ export function FriendsPage() {
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
     if (query.trim().length < 2) return;
-    const res = await apiRequest<{ players: SearchPlayer[] }>(
-      `/api/users/search?q=${encodeURIComponent(query.trim())}`
-    );
-    setResults(res.players);
+    try {
+      const res = await apiRequest<{ players: SearchPlayer[] }>(
+        `/api/users/search?q=${encodeURIComponent(query.trim())}`
+      );
+      setResults(res.players);
+    } catch (err) {
+      pushToast(err instanceof ApiClientError ? err.message : "Player search failed.", "error");
+    }
   };
 
   const sendRequest = async (username: string) => {
@@ -123,33 +131,53 @@ export function FriendsPage() {
   };
 
   const acceptReq = async (id: string) => {
-    await apiRequest(`/api/friends/requests/${id}/accept`, { method: "POST" });
-    pushToast("Friend request accepted!", "success");
-    await loadFriends();
+    try {
+      await apiRequest(`/api/friends/requests/${id}/accept`, { method: "POST" });
+      pushToast("Friend request accepted!", "success");
+      await loadFriends();
+    } catch (err) {
+      pushToast(err instanceof ApiClientError ? err.message : "Failed to accept request.", "error");
+    }
   };
 
   const rejectReq = async (id: string) => {
-    await apiRequest(`/api/friends/requests/${id}/reject`, { method: "POST" });
-    pushToast("Request dismissed.", "info");
-    await loadFriends();
+    try {
+      await apiRequest(`/api/friends/requests/${id}/reject`, { method: "POST" });
+      pushToast("Request dismissed.", "info");
+      await loadFriends();
+    } catch (err) {
+      pushToast(err instanceof ApiClientError ? err.message : "Failed to dismiss request.", "error");
+    }
   };
 
   const removeFriend = async (friendUserId: string) => {
-    await apiRequest(`/api/friends/${friendUserId}`, { method: "DELETE" });
-    pushToast("Friend removed.", "info");
-    await loadFriends();
+    try {
+      await apiRequest(`/api/friends/${friendUserId}`, { method: "DELETE" });
+      pushToast("Friend removed.", "info");
+      await loadFriends();
+    } catch (err) {
+      pushToast(err instanceof ApiClientError ? err.message : "Failed to remove friend.", "error");
+    }
   };
 
   const blockPlayer = async (username: string) => {
-    await apiRequest("/api/friends/block", { method: "POST", body: { username } });
-    pushToast(`Blocked ${username}.`, "warning");
-    await loadFriends();
+    try {
+      await apiRequest("/api/friends/block", { method: "POST", body: { username } });
+      pushToast(`Blocked ${username}.`, "warning");
+      await loadFriends();
+    } catch (err) {
+      pushToast(err instanceof ApiClientError ? err.message : "Failed to block player.", "error");
+    }
   };
 
   const unblockPlayer = async (blockedUserId: string) => {
-    await apiRequest(`/api/friends/block/${blockedUserId}`, { method: "DELETE" });
-    pushToast("Player unblocked.", "info");
-    await loadFriends();
+    try {
+      await apiRequest(`/api/friends/block/${blockedUserId}`, { method: "DELETE" });
+      pushToast("Player unblocked.", "info");
+      await loadFriends();
+    } catch (err) {
+      pushToast(err instanceof ApiClientError ? err.message : "Failed to unblock player.", "error");
+    }
   };
 
   if (!user) {
@@ -253,8 +281,16 @@ export function FriendsPage() {
           </div>
         )}
 
-        {loading || !data ? (
+        {loading ? (
           <LoadingScreen label="LOADING FRIENDS LIST..." />
+        ) : error || !data ? (
+          <div className="pixel-panel p-8 text-center space-y-3">
+            <h2 className="font-arcade-title text-sm text-[#e84545]">FAILED TO LOAD FRIENDS</h2>
+            <p className="text-xs text-[#b8c2dc]">{error || "Could not load your friends list right now."}</p>
+            <button type="button" onClick={() => void loadFriends()} className="pixel-btn pixel-btn-primary text-xs">
+              Retry
+            </button>
+          </div>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             {/* Friends Roster */}

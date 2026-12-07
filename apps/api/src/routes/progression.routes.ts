@@ -8,6 +8,7 @@ import {
   ensureActiveMissionsForUserTx,
   evaluateUserAchievementsTx,
 } from "../services/progression.service.js";
+import { INTERACTIVE_TX_OPTIONS } from "../utils/db.js";
 
 export async function progressionRoutes(fastify: FastifyInstance): Promise<void> {
   // List all achievements with user progress & claim state
@@ -16,7 +17,7 @@ export async function progressionRoutes(fastify: FastifyInstance): Promise<void>
 
     await prisma.$transaction(async (tx) => {
       await evaluateUserAchievementsTx(tx, auth.user.id);
-    });
+    }, INTERACTIVE_TX_OPTIONS);
 
     const [achievements, userAchievements] = await Promise.all([
       prisma.achievement.findMany({
@@ -63,8 +64,9 @@ export async function progressionRoutes(fastify: FastifyInstance): Promise<void>
   // Daily & Weekly rotating missions
   fastify.get("/api/missions", async (request, reply) => {
     const auth = requireAuth(request);
-    const missions = await prisma.$transaction((tx) =>
-      ensureActiveMissionsForUserTx(tx, auth.user.id)
+    const missions = await prisma.$transaction(
+      (tx) => ensureActiveMissionsForUserTx(tx, auth.user.id),
+      INTERACTIVE_TX_OPTIONS
     );
 
     const now = Date.now();

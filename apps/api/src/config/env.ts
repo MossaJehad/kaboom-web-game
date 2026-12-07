@@ -31,6 +31,10 @@ export function getEnv(): AppEnv {
   if (!cachedEnv) {
     const raw = { ...process.env };
     const isVercel = raw.VERCEL === "1" || Boolean(raw.VERCEL_URL);
+    if (isVercel) {
+      if (!raw.NODE_ENV) raw.NODE_ENV = "production";
+      if (!raw.COOKIE_SECURE) raw.COOKIE_SECURE = "true";
+    }
     const vercelHost = raw.VERCEL_PROJECT_PRODUCTION_URL || raw.VERCEL_URL;
     if (isVercel && vercelHost) {
       const vercelOrigin = `https://${vercelHost}`;
@@ -40,7 +44,6 @@ export function getEnv(): AppEnv {
           ? `${vercelOrigin},https://${raw.VERCEL_URL}`
           : vercelOrigin;
       }
-      if (raw.COOKIE_SECURE === undefined) raw.COOKIE_SECURE = "true";
     }
     cachedEnv = envSchema.parse(raw);
   }

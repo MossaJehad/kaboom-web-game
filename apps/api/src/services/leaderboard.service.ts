@@ -89,70 +89,17 @@ export async function queryLeaderboard(params: {
   }
 
   const whereClause = Prisma.join(conditions, " AND ");
-  const searchPattern = search ? `%${search.toLowerCase()}%` : null;
-  const searchClause = searchPattern
-    ? Prisma.sql`WHERE r."usernameLower" LIKE ${searchPattern}`
+  const searchLower = search?.trim() ? search.trim().toLowerCase() : null;
+  const searchClause = searchLower
+    ? Prisma.sql`WHERE STRPOS(r."usernameLower", ${searchLower}) > 0`
     : Prisma.empty;
 
   // Best verified run per user with deterministic tie-breaking:
   // 1) Highest verifiedScore DESC
   // 2) Earliest achievedAt ASC (first to achieve the score ranks higher!)
   // 3) userId ASC (final deterministic tiebreaker)
-  const rows = await prisma.$queryRaw<RawLeaderboardRow[]>`
-    WITH best_per_user AS (
-      SELECT DISTINCT ON (gr."userId")
-        gr."userId",
-        gr."verifiedScore" AS "score",
-        gr."createdAt" AS "achievedAt",
-        gr."equippedBirdSlug",
-        gr."modeSlug",
-        u."username",
-        u."usernameLower",
-        COALESCE(up."displayName", u."username") AS "displayName",
-        COALESCE(ec."avatarSlug", 'avatar-sparrow-pilot') AS "avatarSlug",
-        COALESCE(ec."frameSlug", 'frame-classic-brass') AS "frameSlug"
-      FROM "GameResult" gr
-      JOIN "User" u ON u."id" = gr."userId"
-      LEFT JOIN "UserProfile" up ON up."userId" = u."id"
-      LEFT JOIN "EquippedCosmetics" ec ON ec."userId" = u."id"
-      WHERE ${whereClause}
-      ORDER BY gr."userId", gr."verifiedScore" DESC, gr."createdAt" ASC
-    ),
-    ranked AS (
-      SELECT
-        ROW_NUMBER() OVER (ORDER BY "score" DESC, "achievedAt" ASC, "userId" ASC) AS "rank",
-        *
-      FROM best_per_user
-    )
-    SELECT
-      "rank", "userId", "username", "displayName", "avatarSlug", "frameSlug",
-      "equippedBirdSlug", "score", "achievedAt", "modeSlug"
-    FROM ranked r
-    ${searchClause}
-    ORDER BY "rank" ASC
-    LIMIT ${pageSize} OFFSET ${offset}
-  `;
-
-  const countRows = await prisma.$queryRaw<Array<{ total: bigint }>>`
-    WITH best_per_user AS (
-      SELECT DISTINCT ON (gr."userId")
-        gr."userId",
-        u."usernameLower"
-      FROM "GameResult" gr
-      JOIN "User" u ON u."id" = gr."userId"
-      WHERE ${whereClause}
-      ORDER BY gr."userId", gr."verifiedScore" DESC, gr."createdAt" ASC
-    )
-    SELECT COUNT(*)::bigint AS "total"
-    FROM best_per_user r
-    ${searchClause}
-  `;
-
-  const total = Number(countRows[0]?.total ?? 0n);
-
-  let personalEntry: LeaderboardEntryDTO | null = null;
-  if (viewerUserId) {
-    const personalRows = await prisma.$queryRaw<RawLeaderboardRow[]>`
+  const [rows, countRows, personalRows] = await Promise.all([
+    prisma.$queryRaw<RawLeaderboardRow[]>`
       WITH best_per_user AS (
         SELECT DISTINCT ON (gr."userId")
           gr."userId",
@@ -161,6 +108,7 @@ export async function queryLeaderboard(params: {
           gr."equippedBirdSlug",
           gr."modeSlug",
           u."username",
+          u."usernameLower",
           COALESCE(up."displayName", u."username") AS "displayName",
           COALESCE(ec."avatarSlug", 'avatar-sparrow-pilot') AS "avatarSlug",
           COALESCE(ec."frameSlug", 'frame-classic-brass') AS "frameSlug"
@@ -180,25 +128,78 @@ export async function queryLeaderboard(params: {
       SELECT
         "rank", "userId", "username", "displayName", "avatarSlug", "frameSlug",
         "equippedBirdSlug", "score", "achievedAt", "modeSlug"
-      FROM ranked
-      WHERE "userId" = ${viewerUserId}
-      LIMIT 1
-    `;
-    const p = personalRows[0];
-    if (p) {
-      personalEntry = {
-        rank: Number(p.rank),
-        userId: p.userId,
-        username: p.username,
-        displayName: p.displayName,
-        avatarSlug: p.avatarSlug,
-        frameSlug: p.frameSlug,
-        equippedBirdSlug: p.equippedBirdSlug,
-        score: p.score,
-        achievedAt: new Date(p.achievedAt).toISOString(),
-        modeSlug: p.modeSlug as GameModeSlug,
-      };
-    }
+      FROM ranked r
+      ${searchClause}
+      ORDER BY "rank" ASC
+      LIMIT ${pageSize} OFFSET ${offset}
+    `,
+    prisma.$queryRaw<Array<{ total: bigint }>>`
+      WITH best_per_user AS (
+        SELECT DISTINCT ON (gr."userId")
+          gr."userId",
+          u."usernameLower"
+        FROM "GameResult" gr
+        JOIN "User" u ON u."id" = gr."userId"
+        WHERE ${whereClause}
+        ORDER BY gr."userId", gr."verifiedScore" DESC, gr."createdAt" ASC
+      )
+      SELECT COUNT(*)::bigint AS "total"
+      FROM best_per_user r
+      ${searchClause}
+    `,
+    viewerUserId
+      ? prisma.$queryRaw<RawLeaderboardRow[]>`
+          WITH best_per_user AS (
+            SELECT DISTINCT ON (gr."userId")
+              gr."userId",
+              gr."verifiedScore" AS "score",
+              gr."createdAt" AS "achievedAt",
+              gr."equippedBirdSlug",
+              gr."modeSlug",
+              u."username",
+              COALESCE(up."displayName", u."username") AS "displayName",
+              COALESCE(ec."avatarSlug", 'avatar-sparrow-pilot') AS "avatarSlug",
+              COALESCE(ec."frameSlug", 'frame-classic-brass') AS "frameSlug"
+            FROM "GameResult" gr
+            JOIN "User" u ON u."id" = gr."userId"
+            LEFT JOIN "UserProfile" up ON up."userId" = u."id"
+            LEFT JOIN "EquippedCosmetics" ec ON ec."userId" = u."id"
+            WHERE ${whereClause}
+            ORDER BY gr."userId", gr."verifiedScore" DESC, gr."createdAt" ASC
+          ),
+          ranked AS (
+            SELECT
+              ROW_NUMBER() OVER (ORDER BY "score" DESC, "achievedAt" ASC, "userId" ASC) AS "rank",
+              *
+            FROM best_per_user
+          )
+          SELECT
+            "rank", "userId", "username", "displayName", "avatarSlug", "frameSlug",
+            "equippedBirdSlug", "score", "achievedAt", "modeSlug"
+          FROM ranked
+          WHERE "userId" = ${viewerUserId}
+          LIMIT 1
+        `
+      : Promise.resolve([] as RawLeaderboardRow[]),
+  ]);
+
+  const total = Number(countRows[0]?.total ?? 0n);
+
+  let personalEntry: LeaderboardEntryDTO | null = null;
+  const p = personalRows[0];
+  if (p) {
+    personalEntry = {
+      rank: Number(p.rank),
+      userId: p.userId,
+      username: p.username,
+      displayName: p.displayName,
+      avatarSlug: p.avatarSlug,
+      frameSlug: p.frameSlug,
+      equippedBirdSlug: p.equippedBirdSlug,
+      score: p.score,
+      achievedAt: new Date(p.achievedAt).toISOString(),
+      modeSlug: p.modeSlug as GameModeSlug,
+    };
   }
 
   return {

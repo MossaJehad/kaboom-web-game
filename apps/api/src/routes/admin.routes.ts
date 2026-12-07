@@ -16,7 +16,8 @@ import {
 import { requireRole } from "../plugins/auth.js";
 import { adminAdjustCoins } from "../services/economy.service.js";
 import { deriveDailySeed } from "../utils/crypto.js";
-import { badRequest, notFound } from "../utils/errors.js";
+import { INTERACTIVE_TX_OPTIONS } from "../utils/db.js";
+import { badRequest, conflict, notFound } from "../utils/errors.js";
 
 export async function adminRoutes(fastify: FastifyInstance): Promise<void> {
   // Real backend analytics
@@ -196,7 +197,7 @@ export async function adminRoutes(fastify: FastifyInstance): Promise<void> {
           ipAddress: request.ip,
         },
       });
-    });
+    }, INTERACTIVE_TX_OPTIONS);
 
     return reply.send({ ok: true });
   });
@@ -242,12 +243,18 @@ export async function adminRoutes(fastify: FastifyInstance): Promise<void> {
   fastify.post("/api/admin/results/:id/invalidate", async (request, reply) => {
     const auth = requireRole(request, ["ADMIN", "MODERATOR"]);
     const { id } = request.params as { id: string };
-    const body = (request.body as { reason?: string } | null) ?? {};
-    const reason = (body.reason ?? "Invalidated during moderation review").trim();
+    const body = (request.body as { reason?: unknown } | null) ?? {};
+    const reason =
+      typeof body.reason === "string" && body.reason.trim().length > 0
+        ? body.reason.trim()
+        : "Invalidated during moderation review";
 
     const result = await prisma.gameResult.findUnique({ where: { id } });
     if (!result) {
       throw notFound("Game result not found.");
+    }
+    if (result.isInvalidated) {
+      throw conflict("This game result has already been invalidated.", "ALREADY_INVALIDATED");
     }
 
     await prisma.$transaction(async (tx) => {
@@ -309,7 +316,7 @@ export async function adminRoutes(fastify: FastifyInstance): Promise<void> {
           ipAddress: request.ip,
         },
       });
-    });
+    }, INTERACTIVE_TX_OPTIONS);
 
     return reply.send({ ok: true });
   });
@@ -401,7 +408,7 @@ export async function adminRoutes(fastify: FastifyInstance): Promise<void> {
       });
 
       return saved;
-    });
+    }, INTERACTIVE_TX_OPTIONS);
 
     return reply.status(201).send({ item });
   });
@@ -587,7 +594,7 @@ export async function adminRoutes(fastify: FastifyInstance): Promise<void> {
       });
 
       return cfg;
-    });
+    }, INTERACTIVE_TX_OPTIONS);
 
     return reply.status(201).send({ configuration: created });
   });

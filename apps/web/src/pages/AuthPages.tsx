@@ -358,10 +358,12 @@ export function ForgotPasswordPage() {
   const [email, setEmail] = useState("");
   const [sentMessage, setSentMessage] = useState<string | null>(null);
   const [devToken, setDevToken] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setError(null);
     setLoading(true);
     try {
       const res = await apiRequest<{ message: string; devResetToken?: string }>("/api/auth/forgot-password", {
@@ -370,6 +372,8 @@ export function ForgotPasswordPage() {
       });
       setSentMessage(res.message);
       setDevToken(res.devResetToken ?? null);
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : "Could not send password reset link.");
     } finally {
       setLoading(false);
     }
@@ -382,6 +386,12 @@ export function ForgotPasswordPage() {
         <p className="text-xs text-[#b8c2dc]">
           Enter your email address and we will send a single-use password reset link.
         </p>
+
+        {error && (
+          <div role="alert" className="p-3 bg-[#941f27] border-2 border-[#0a0d1a] text-xs text-white">
+            {error}
+          </div>
+        )}
 
         {sentMessage && (
           <div className="p-3 bg-[#1e7a3b] border-2 border-[#0a0d1a] text-xs text-white space-y-2">
