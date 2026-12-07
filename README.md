@@ -1,5 +1,7 @@
 # SKYHOP Arcade
 
+🌐 **English** | [العربية (Arabic)](README.ar.md)
+
 A production-oriented, retro pixel-art Flappy Bird-inspired web game built with **Kaboom.js 3000.1.17**, **React 19**, **Vite**, **Tailwind CSS**, **Fastify**, **PostgreSQL**, **Prisma**, and **TypeScript (strict mode)** in a modular pnpm monorepo.
 
 ## Highlights
